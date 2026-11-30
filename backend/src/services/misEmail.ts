@@ -520,7 +520,16 @@ export function resultEmailForPreview(p: PersonData, settings: { intro: string |
 }
 
 /** One table for HR after the deadline check. */
-export function buildHrSummary(people: PersonData[], from: string | null): { subject: string; html: string; text: string } {
+/** One stuck task for HR's report (Stuck-Task Red Flag). */
+export interface HrStuckRow {
+  name: string;
+  task: string;
+  sinceDate: string;
+  days: number;
+  where: string;
+}
+
+export function buildHrSummary(people: PersonData[], from: string | null, stuck: HrStuckRow[] = []): { subject: string; html: string; text: string } {
   // The day most people are about; anyone on a personal calendar (Saturday off) shows their own day.
   const counts = new Map<string, number>();
   for (const p of people) counts.set(p.date, (counts.get(p.date) ?? 0) + 1);
@@ -569,11 +578,33 @@ export function buildHrSummary(people: PersonData[], from: string | null): { sub
           <th style="padding:6px 8px">Name</th><th style="padding:6px 8px">${esc(day)}</th><th style="padding:6px 8px">Red circles (month)</th><th style="padding:6px 8px">Salary days</th>
         </tr>
         ${rows}
-      </table>
+      </table>${
+        stuck.length
+          ? `
+      <div style="font-size:15px;font-weight:700;color:#b91c1c;margin:22px 0 4px">Stuck tasks — "to be done" for days (${stuck.length})</div>
+      <div style="font-size:12px;color:#6b7280;margin-bottom:8px">MailPilot has written a red reminder in each person's MIS. Not a red circle — for follow-up.</div>
+      <table width="100%" cellspacing="0" cellpadding="0" style="font-size:13px;color:#374151;border-collapse:collapse">
+        <tr style="background:#f9fafb;color:#6b7280;font-size:12px;text-align:left">
+          <th style="padding:6px 8px">Name</th><th style="padding:6px 8px">Task</th><th style="padding:6px 8px">Pending since</th><th style="padding:6px 8px">Working days</th>
+        </tr>
+        ${stuck
+          .map(
+            (s) => `<tr>
+          <td style="padding:6px 8px;border-bottom:1px solid #f3f4f6">${esc(s.name)}</td>
+          <td style="padding:6px 8px;border-bottom:1px solid #f3f4f6">${esc(s.task)}<div style="font-size:12px;color:#6b7280;margin-top:2px">${esc(s.where)}</div></td>
+          <td style="padding:6px 8px;border-bottom:1px solid #f3f4f6">${esc(shortDate(s.sinceDate))}</td>
+          <td style="padding:6px 8px;border-bottom:1px solid #f3f4f6;text-align:center;font-weight:700;color:#b91c1c">${s.days}</td>
+        </tr>`,
+          )
+          .join("")}
+      </table>`
+          : ""
+      }
     </div></body></html>`;
   const text = [
     `MIS Status Report — ${day}: ${green} complete, ${red} incomplete`,
     ...people.map((p) => `${p.name}: ${res(p).t}${p.code === "CM" ? ` (${theirs(circleReason(p))})` : ""} · red circles ${p.circles} · salary days ${p.deductionDays}`),
+    ...(stuck.length ? ["", `Stuck tasks ("to be done" for days): ${stuck.length}`, ...stuck.map((s) => `${s.name}: "${s.task}" pending since ${shortDate(s.sinceDate)} (${s.days} working days) — ${s.where}`)] : []),
   ].join("\n");
   return { subject: `MIS Status Report ${day} — ${green} complete, ${red} incomplete${onLeave ? `, ${onLeave} on leave` : ""}`, html, text };
 }
@@ -840,7 +871,29 @@ export async function runMisEmails(
       const hrList = parseEmailList(settings.hrEmails);
       const reportable = people.filter((p) => p.hasMis && ["CM", "IN", "NC", "OL", "EL"].includes(p.code ?? ""));
       if (!opts.employeeId && settings.hrSummary && hrList.length && reportable.length) {
-        const hr = buildHrSummary(reportable, sender.from);
+        // Stuck-Task Red Flag: run it first (it is due at the same 12:00 PM), then list what is open.
+        let stuck: HrStuckRow[] = [];
+        try {
+          const job = await import("./misStuckJob");
+          if (t.deadlineIsToday && now >= t.deadline.at) await job.runStuckTasks(companyId, { trigger: "SCHEDULE", now }).catch((e) => console.error("[Stuck] run before HR summary failed:", e instanceof Error ? e.message : e));
+          stuck = (await job.openStuckForHr(companyId)).map((s) => ({
+            name: s.name,
+            task: s.task,
+            sinceDate: s.sinceDate,
+            days: s.days,
+            where:
+              s.status === "WRITTEN" && s.targetCell
+                ? `Reminder in ${s.targetSheet}!${s.targetCell}`
+                : s.status === "ON_FLAGS_SHEET"
+                  ? `Reminder on the "MailPilot Flags" sheet`
+                  : s.status === "WAITING"
+                    ? "Reminder waiting for the next day's box"
+                    : `Couldn't write: ${(s.note ?? "").slice(0, 80)}`,
+          }));
+        } catch (e) {
+          console.error("[Stuck] HR list failed:", e instanceof Error ? e.message : e);
+        }
+        const hr = buildHrSummary(reportable, sender.from, stuck);
         await new Promise((r) => setTimeout(r, first ? 0 : SEND_GAP_MS));
         try {
           await deliver(companyId, { to: hrList, subject: hr.subject, html: hr.html, text: hr.text });

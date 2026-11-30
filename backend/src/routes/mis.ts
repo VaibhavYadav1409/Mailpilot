@@ -14,7 +14,9 @@ import {
   runMisChecks,
   updateMisSource,
 } from "../services/misService";
-import { MisGraphError, buildMisAuthUrl } from "../services/misMicrosoft";
+import { MisGraphError, buildMisAuthUrl, scopesAllowWrite } from "../services/misMicrosoft";
+import { StuckError, dismissStuckTask, listStuck, runStuckTasks, updateStuckSettings } from "../services/misStuckJob";
+import { prisma } from "../lib/db";
 import { getMisDaysForEmployee } from "../services/msiService";
 import { CircleError, circleWorkbook, getCircleMonth, setCircleMark } from "../services/misCircle";
 import { HolidayError, MARKET_HOLIDAYS, MARKET_HOLIDAY_SOURCE, MIS_DEADLINE_TIME, invalidateWorkCalendar, listHolidays, setHoliday } from "../services/workCalendar";
@@ -82,6 +84,10 @@ import {
  *   GET    /email/preview?kind=warn|result&employeeId=  that person's email    (Admin+)
  *   POST   /email/test              { to, kind } one sample email                (Admin+)
  *   POST   /email/send-now          { kind } send the warning / result now       (Admin+)
+ *   GET    /stuck                   Stuck-Task Red Flag: settings + stuck tasks  (Admin+)
+ *   PUT    /stuck/settings          { mode, writeAll, writeFor, threshold, phrases, emailEmployee } (Admin+)
+ *   POST   /stuck/run               find stuck tasks now (writes only in WRITE mode) (Admin+)
+ *   POST   /stuck/:id/close         HR closes one (clears MailPilot's reminder)   (Admin+)
  *   POST   /email/cron-token        new secret link (old one stops working)      (Admin+)
  *   GET    /email/log               what was sent                                (Admin+)
  *   GET|POST /email/cron/:token?type=warn|result  for cron-job.org — no login; the token is the secret
@@ -103,7 +109,7 @@ export const misRouter = Router();
 const OAUTH_STATE_SECRET = process.env.OAUTH_STATE_SECRET as string;
 
 function handle(res: Response, e: unknown) {
-  if (e instanceof MisError || e instanceof MisGraphError || e instanceof CircleError || e instanceof HolidayError || e instanceof MisEmailError || e instanceof LeaveError || e instanceof WeeklyError)
+  if (e instanceof MisError || e instanceof MisGraphError || e instanceof CircleError || e instanceof HolidayError || e instanceof MisEmailError || e instanceof LeaveError || e instanceof WeeklyError || e instanceof StuckError)
     return res.status(e.status).json({ error: e.message });
   console.error("[MIS] request failed:", e);
   return res.status(500).json({ error: "Something went wrong. Please try again." });
@@ -125,20 +131,24 @@ misRouter.get("/connection", requireAuth, requireMinRole("ADMIN"), async (req, r
   }
 });
 
-misRouter.post("/connection/start", requireAuth, requireMinRole("ADMIN"), (req, res) => {
+misRouter.post("/connection/start", requireAuth, requireMinRole("ADMIN"), async (req, res) => {
   try {
+    // Editing files (Stuck-Task Red Flag) is asked for only with "Allow writing" — and kept on a later reconnect.
+    const current = await prisma.misConnection.findUnique({ where: { companyId: req.user!.companyId }, select: { scopes: true } });
+    const write = req.body?.write === true || scopesAllowWrite(current?.scopes);
     const state = jwt.sign(
       {
         purpose: "mis",
         employeeId: req.user!.employeeId,
         companyId: req.user!.companyId,
         returnTo: allowedReturnOrigin(req),
-        page: req.body?.page === "mis-email" ? "mis-email" : "employees",
+        page: req.body?.page === "mis-email" ? "mis-email" : req.body?.page === "mis-stuck" ? "mis-stuck" : "employees",
+        write,
       },
       OAUTH_STATE_SECRET,
       { expiresIn: "10m" },
     );
-    return res.json({ authUrl: buildMisAuthUrl(state) });
+    return res.json({ authUrl: buildMisAuthUrl(state, { write }) });
   } catch (e) {
     return handle(res, e);
   }
@@ -826,6 +836,57 @@ misRouter.post("/master-list/apply", requireAuth, requireMinRole("ADMIN"), async
     invalidateWorkCalendar(req.user!.companyId);
     leaveChanged(req.user!.companyId);
     return res.json(r);
+  } catch (e) {
+    return handle(res, e);
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Stuck-Task Red Flag
+// ---------------------------------------------------------------------------
+
+misRouter.get("/stuck", requireAuth, requireMinRole("ADMIN"), async (req, res) => {
+  try {
+    return res.json(await listStuck(req.user!.companyId));
+  } catch (e) {
+    return handle(res, e);
+  }
+});
+
+const stuckSettingsSchema = z.object({
+  mode: z.enum(["OFF", "PREVIEW", "WRITE"]).optional(),
+  writeAll: z.boolean().optional(),
+  writeFor: z.array(z.string().uuid()).max(1000).optional(),
+  threshold: z.number().int().min(2).max(20).optional(),
+  phrases: z.string().max(5000).nullish(),
+  emailEmployee: z.boolean().optional(),
+});
+
+misRouter.put("/stuck/settings", requireAuth, requireMinRole("ADMIN"), async (req, res) => {
+  const body = stuckSettingsSchema.safeParse(req.body);
+  if (!body.success) return res.status(400).json({ error: "Check the settings and try again." });
+  try {
+    await updateStuckSettings(req.user!.companyId, req.user!.employeeId, body.data);
+    return res.json(await listStuck(req.user!.companyId));
+  } catch (e) {
+    return handle(res, e);
+  }
+});
+
+misRouter.post("/stuck/run", requireAuth, requireMinRole("ADMIN"), async (req, res) => {
+  try {
+    const summary = await runStuckTasks(req.user!.companyId, { trigger: "MANUAL" });
+    return res.json({ summary, ...(await listStuck(req.user!.companyId)) });
+  } catch (e) {
+    return handle(res, e);
+  }
+});
+
+misRouter.post("/stuck/:id/close", requireAuth, requireMinRole("ADMIN"), async (req, res) => {
+  try {
+    const me = await prisma.employee.findUnique({ where: { id: req.user!.employeeId }, select: { firstName: true, lastName: true } });
+    await dismissStuckTask(req.user!.companyId, String(req.params.id), me ? `${me.firstName} ${me.lastName}`.trim() : "an admin");
+    return res.json(await listStuck(req.user!.companyId));
   } catch (e) {
     return handle(res, e);
   }

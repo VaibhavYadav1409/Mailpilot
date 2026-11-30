@@ -104,23 +104,31 @@ const DAY_MS = 86400000;
 
 export const normHeader = (s: unknown) => String(s ?? "").replace(/\s+/g, " ").trim();
 const key = (s: unknown) => normHeader(s).toLowerCase();
-const looseKey = (s: unknown) => key(s).replace(/[^a-z0-9]+/g, "");
+export const looseKey = (s: unknown) => key(s).replace(/[^a-z0-9]+/g, "");
 
 function cell(sheet: MisSheetInput, r: number, c: number): unknown {
   return sheet.values[r]?.[c];
 }
 
-function isBlank(v: unknown): boolean {
-  return v === null || v === undefined || String(v).replace(/[\u200b-\u200d\u2060]/g, "").trim() === "";
+/**
+ * Start of the red reminder MailPilot itself writes into an MIS box when a
+ * task stays "to be done" for days (misStuck.ts). Such a box still counts as
+ * BLANK everywhere — it is not the employee's entry and never fills a box.
+ */
+export const MAILPILOT_MARK = "⚠ MailPilot:";
+export const isMailPilotNote = (v: unknown) => typeof v === "string" && v.trimStart().startsWith(MAILPILOT_MARK);
+
+export function isBlank(v: unknown): boolean {
+  return v === null || v === undefined || isMailPilotNote(v) || String(v).replace(/[\u200b-\u200d\u2060]/g, "").trim() === "";
 }
 
-function colLetter(n: number): string {
+export function colLetter(n: number): string {
   let s = "";
   for (; n > 0; n = Math.floor((n - 1) / 26)) s = String.fromCharCode(65 + ((n - 1) % 26)) + s;
   return s;
 }
 
-function a1(sheet: MisSheetInput, r: number, c: number): string {
+export function a1(sheet: MisSheetInput, r: number, c: number): string {
   return `${colLetter((sheet.firstCol ?? 1) + c)}${(sheet.firstRow ?? 1) + r}`;
 }
 
@@ -447,7 +455,7 @@ function repairRow(cells: DateCell[]): DateCell[] {
 // ---------------------------------------------------------------------------
 // Layout 1: dates across a header row, particulars down the side
 // ---------------------------------------------------------------------------
-interface ColumnLayout {
+export interface ColumnLayout {
   sheet: MisSheetInput;
   headerIndex: number;
   dates: DateCell[];
@@ -457,7 +465,7 @@ interface ColumnLayout {
 
 const HEADER_SCAN_ROWS = 40;
 
-function findColumnLayout(sheet: MisSheetInput): ColumnLayout | null {
+export function findColumnLayout(sheet: MisSheetInput): ColumnLayout | null {
   // The header is the row with the most DIFFERENT dates (a data row that
   // repeats one date many times must not win).
   let best: { index: number; dates: DateCell[]; distinct: number } | null = null;
@@ -526,7 +534,7 @@ function medianMs(l: ColumnLayout): number {
  * on two sheets: the one with more filled in for that date wins, then the one
  * whose dates cluster around it.
  */
-function sheetForDate(layouts: ColumnLayout[], date: string): { layout: ColumnLayout; cols: number[] } | null {
+export function sheetForDate(layouts: ColumnLayout[], date: string): { layout: ColumnLayout; cols: number[] } | null {
   let best: { layout: ColumnLayout; cols: number[]; filled: number; dist: number } | null = null;
   for (const l of layouts) {
     const cols = l.dates.filter((d) => d.date === date).map((d) => d.col);
@@ -561,10 +569,10 @@ function filledHistory(layouts: ColumnLayout[], date: string, isOffDay?: (date: 
 const SECTION_NIL = /^(nil+|na|n\/a|n\.a\.?|none|no|-+|not applicable|no (work|case|cases|request|requests|query|queries|application|applications|pendency|pending))$/i;
 
 /** Rows the staff member doesn't fill themselves (manager approval / remarks / replies) — never required automatically. */
-const NOT_STAFF_ROWS = /approved\s*by|approval|\bremarks?\b|\breply\b|\bcomments?\b/i;
+export const NOT_STAFF_ROWS = /approved\s*by|approval|\bremarks?\b|\breply\b|\bcomments?\b/i;
 
 /** Section headings ("A  DP Account", "B  KRA / AOF …") — used only when there is no history to learn from. */
-const looksLikeHeading = (label: string) => /^[A-Z]\s/.test(label);
+export const looksLikeHeading = (label: string) => /^[A-Z]\s/.test(label);
 
 function matchesConfigured(label: string, configured: string[]): boolean {
   const k = looseKey(label);
@@ -603,7 +611,7 @@ const REPEATING = /^(no|not|nothing|nil|none|on leave|leave|half day|holiday|abs
 
 /** Any filled value, normalised for comparing ("12,000" = "12000", case and spaces ignored). */
 function norm(v: unknown): string | null {
-  if (v === null || v === undefined) return null;
+  if (v === null || v === undefined || isMailPilotNote(v)) return null;
   const s = String(v).trim().toLowerCase().replace(/\s+/g, " ");
   if (!s) return null;
   const n = Number(s.replace(/,/g, ""));
@@ -782,19 +790,19 @@ function checkColumns(layouts: ColumnLayout[], opts: MisCheckOptions): MisCheckR
 // Layout 2: a table with a "Date" column, one row per entry
 // ---------------------------------------------------------------------------
 
-const OPTIONAL_BY_DEFAULT = [
+export const OPTIONAL_BY_DEFAULT = [
   /^(s\.?\s*no\.?|sr\.?\s*no\.?|sl\.?\s*no\.?|serial\s*(no\.?|number)?|#|no\.?)$/i,
   /remark|comment|note|narration|observation|reply/i,
 ];
 
-interface RowLayout {
+export interface RowLayout {
   sheet: MisSheetInput;
   headerIndex: number;
   dateIndex: number;
   columns: { name: string; idx: number }[];
 }
 
-function findRowLayout(sheet: MisSheetInput, dateColumn: string | null): RowLayout | null {
+export function findRowLayout(sheet: MisSheetInput, dateColumn: string | null): RowLayout | null {
   const want = dateColumn ? key(dateColumn) : null;
   const scan = Math.min(sheet.values.length, 25);
   for (let r = 0; r < scan; r++) {
@@ -908,14 +916,14 @@ function checkRows(layouts: RowLayout[], opts: MisCheckOptions): MisCheckResult 
 // blocks before it: a cell is a box when it is usually filled; text that is
 // the same in every block (row labels, client codes) is a label, not a box.
 
-interface DayBlock {
+export interface DayBlock {
   date: string;
   /** First and last row (inclusive) of the block. */
   from: number;
   to: number;
 }
 
-interface BlockLayout {
+export interface BlockLayout {
   sheet: MisSheetInput;
   blocks: DayBlock[];
 }
@@ -946,7 +954,7 @@ function blockStartDate(row: unknown[], near: string): string | null {
 }
 
 /** A sheet made of day blocks: at least 2 rows that start a block, on different dates. */
-function findBlockLayout(sheet: MisSheetInput, near: string): BlockLayout | null {
+export function findBlockLayout(sheet: MisSheetInput, near: string): BlockLayout | null {
   const starts: { row: number; date: string }[] = [];
   for (let r = 0; r < sheet.values.length; r++) {
     const row = sheet.values[r] ?? [];
@@ -971,9 +979,9 @@ function findBlockLayout(sheet: MisSheetInput, near: string): BlockLayout | null
 }
 
 /** The text that names a row of a block: its first text cell that isn't a number or a date. */
-function rowLabel(row: unknown[]): string | null {
+export function rowLabel(row: unknown[]): string | null {
   for (const v of row) {
-    if (typeof v !== "string" || !v.trim()) continue;
+    if (typeof v !== "string" || !v.trim() || isMailPilotNote(v)) continue;
     const t = normHeader(v);
     if (/^[\d\s.,%₹+-]+$/.test(t) || parseMisDate(t)) return null;
     return t;
@@ -982,7 +990,7 @@ function rowLabel(row: unknown[]): string | null {
 }
 
 /** Every cell of a block, keyed by its row (label, or position when unlabelled) and column. */
-function blockCells(l: BlockLayout, b: DayBlock): Map<string, { r: number; c: number; v: unknown }> {
+export function blockCells(l: BlockLayout, b: DayBlock): Map<string, { r: number; c: number; v: unknown }> {
   const out = new Map<string, { r: number; c: number; v: unknown }>();
   const seen = new Map<string, number>();
   for (let r = b.from + 1; r <= b.to; r++) {

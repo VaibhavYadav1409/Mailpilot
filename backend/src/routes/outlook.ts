@@ -32,7 +32,7 @@ outlookRouter.get("/connect", requireAuth, (req, res) => {
 
 const EMPLOYEE_APP_URL = process.env.EMPLOYEE_APP_URL || "http://localhost:3002";
 
-type MisState = { purpose: "mis"; employeeId: string; companyId: string; returnTo: string | null; page?: string };
+type MisState = { purpose: "mis"; employeeId: string; companyId: string; returnTo: string | null; page?: string; write?: boolean };
 
 /**
  * The MIS auto-check connects a Microsoft account through this same redirect
@@ -41,7 +41,7 @@ type MisState = { purpose: "mis"; employeeId: string; companyId: string; returnT
  */
 async function handleMisCallback(req: import("express").Request, res: import("express").Response, st: MisState) {
   // Back to the admin page that started it (only known pages — never an arbitrary path).
-  const page = st.page === "mis-email" ? "mis-email" : "employees";
+  const page = st.page === "mis-email" ? "mis-email" : st.page === "mis-stuck" ? "mis-stuck" : "employees";
   const back = (qs: string) => res.redirect(`${st.returnTo ?? EMPLOYEE_APP_URL}/${page}?${qs}`);
   if (req.query.error) {
     const description = typeof req.query.error_description === "string" ? req.query.error_description : String(req.query.error);
@@ -50,7 +50,7 @@ async function handleMisCallback(req: import("express").Request, res: import("ex
   }
   if (typeof req.query.code !== "string") return back("misError=Missing%20code");
   try {
-    const email = await completeMisConnect(st.companyId, st.employeeId, req.query.code);
+    const email = await completeMisConnect(st.companyId, st.employeeId, req.query.code, { write: !!st.write });
     return back(`mis=connected&account=${encodeURIComponent(email)}`);
   } catch (err: any) {
     console.error("[mis] Failed to connect account:", err);

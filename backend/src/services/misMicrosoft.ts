@@ -6,6 +6,11 @@
  * access (Files.Read.All) and keep only the refresh token, AES-GCM encrypted.
  * No password is ever seen or stored by MailPilot.
  *
+ * Writing (Files.ReadWrite.All) is asked for only when an admin clicks
+ * "Allow writing" for the Stuck-Task Red Flag (misStuckJob.ts): MailPilot then
+ * writes its red reminder into an MIS box and keeps a "MailPilot Flags" sheet.
+ * It never changes text the employee typed.
+ *
  * Uses the same Azure app registration and redirect URI as the Outlook
  * connect flow (MS_CLIENT_ID / MS_CLIENT_SECRET / MS_REDIRECT_URI); the
  * callback tells the two flows apart by the `purpose` in the signed state.
@@ -18,21 +23,30 @@ const REDIRECT_URI = process.env.MS_REDIRECT_URI ?? "http://localhost:4000/api/o
 const AUTHORITY = "https://login.microsoftonline.com/common/oauth2/v2.0";
 const GRAPH = "https://graph.microsoft.com/v1.0";
 /** Reading the MIS spreadsheets. */
-const BASE_SCOPES = ["https://graph.microsoft.com/Files.Read.All", "https://graph.microsoft.com/User.Read", "offline_access", "openid"];
+const FILES_READ = "https://graph.microsoft.com/Files.Read.All";
+/** Writing the Stuck-Task Red Flag reminders into the MIS spreadsheets (only after "Allow writing"). */
+const FILES_WRITE = "https://graph.microsoft.com/Files.ReadWrite.All";
+const SIGN_IN_SCOPES = ["https://graph.microsoft.com/User.Read", "offline_access", "openid"];
 /** Sending the nightly MIS emails from the same account. */
 const MAIL_SCOPE = "https://graph.microsoft.com/Mail.Send";
-/** Asked for on (re)connect: read the files + send the MIS emails. */
-const CONNECT_SCOPES = [...BASE_SCOPES, MAIL_SCOPE].join(" ");
 
 /** Whether the scopes Microsoft granted include sending mail. */
 export const scopesAllowMail = (granted: string | null | undefined) => !!granted && /(^|[\s/])Mail\.Send(\s|$)/i.test(granted);
+/** Whether the scopes Microsoft granted include editing files (Stuck-Task Red Flag). */
+export const scopesAllowWrite = (granted: string | null | undefined) => !!granted && /(^|[\s/])Files\.ReadWrite\.All(\s|$)/i.test(granted);
+
+function scopeList(o: { mail: boolean; write: boolean }): string {
+  return [o.write ? FILES_WRITE : FILES_READ, ...SIGN_IN_SCOPES, ...(o.mail ? [MAIL_SCOPE] : [])].join(" ");
+}
+/** Asked for on (re)connect: read (or, with "Allow writing", edit) the files + send the MIS emails. */
+const connectScopes = (write: boolean) => scopeList({ mail: true, write });
 
 /**
  * Scopes to ask for when refreshing: never more than were granted, or
- * Microsoft rejects the refresh — a connection made before email existed
- * keeps working read-only until someone reconnects.
+ * Microsoft rejects the refresh — a connection made before email (or
+ * writing) existed keeps working as it was until someone reconnects.
  */
-const refreshScopes = (granted: string | null | undefined) => (scopesAllowMail(granted) ? CONNECT_SCOPES : BASE_SCOPES.join(" "));
+const refreshScopes = (granted: string | null | undefined) => scopeList({ mail: scopesAllowMail(granted), write: scopesAllowWrite(granted) });
 
 export class MisGraphError extends Error {
   constructor(
@@ -51,14 +65,14 @@ function credentials() {
   return { clientId, clientSecret };
 }
 
-export function buildMisAuthUrl(state: string): string {
+export function buildMisAuthUrl(state: string, opts: { write?: boolean } = {}): string {
   const { clientId } = credentials();
   const params = new URLSearchParams({
     client_id: clientId,
     response_type: "code",
     redirect_uri: REDIRECT_URI,
     response_mode: "query",
-    scope: CONNECT_SCOPES,
+    scope: connectScopes(!!opts.write),
     state,
     prompt: "select_account",
   });
@@ -81,8 +95,8 @@ async function tokenRequest(body: Record<string, string>, scope: string) {
 }
 
 /** Code -> tokens + the signed-in account's email. */
-export async function exchangeMisCode(code: string) {
-  const t = await tokenRequest({ code, redirect_uri: REDIRECT_URI, grant_type: "authorization_code" }, CONNECT_SCOPES);
+export async function exchangeMisCode(code: string, opts: { write?: boolean } = {}) {
+  const t = await tokenRequest({ code, redirect_uri: REDIRECT_URI, grant_type: "authorization_code" }, connectScopes(!!opts.write));
   if (!t.refresh_token) throw new MisGraphError(400, "Microsoft did not return a refresh token. Please try connecting again.");
   const me = await graphJson<{ mail?: string | null; userPrincipalName?: string | null }>(
     t.access_token,
@@ -273,7 +287,7 @@ export async function readWorkbook(
     token,
     `${base}?$select=id,name,visibility`,
   );
-  const visible = list.value.filter((ws) => !ws.visibility || ws.visibility === "Visible");
+  const visible = list.value.filter((ws) => (!ws.visibility || ws.visibility === "Visible") && ws.name !== FLAGS_SHEET_NAME);
 
   const probes: (MisSheetInput & { id: string })[] = [];
   for (const ws of visible) {
@@ -285,6 +299,7 @@ export async function readWorkbook(
   }
 
   const wanted = new Set(sheetsWorthReading(probes, dates, sheetName));
+  wanted.delete(FLAGS_SHEET_NAME); // MailPilot's own sheet is never part of the MIS
   const sheets: MisSheetInput[] = [];
   for (const p of probes) {
     if (!wanted.has(p.name)) continue;
@@ -336,4 +351,109 @@ export async function sendGraphMail(
     }
     throw new MisGraphError(res.status, `Microsoft couldn't send the email: ${detail}`, res.status === 401);
   }
+}
+
+// ---------------------------------------------------------------------------
+// Writing (Stuck-Task Red Flag) — needs Files.ReadWrite.All ("Allow writing")
+// ---------------------------------------------------------------------------
+
+/** The sheet MailPilot adds to a workbook when a reminder has no box to go in (same as misStuck.FLAGS_SHEET). */
+export const FLAGS_SHEET_NAME = "MailPilot Flags";
+
+async function graphWrite<T>(token: string, method: "PATCH" | "POST" | "GET", path: string, body?: unknown, attempt = 0): Promise<T> {
+  const res = await fetch(`${GRAPH}${path}`, {
+    method,
+    headers: { Authorization: `Bearer ${token}`, ...(body === undefined ? {} : { "Content-Type": "application/json" }) },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  if ((res.status === 429 || res.status === 503 || res.status === 504 || res.status === 423) && attempt < 3) {
+    const wait = Math.min(Number(res.headers.get("retry-after")) || 3 * (attempt + 1), 15);
+    await new Promise((r) => setTimeout(r, wait * 1000));
+    return graphWrite<T>(token, method, path, body, attempt + 1);
+  }
+  if (!res.ok) {
+    const text = await res.text();
+    let msg = text.slice(0, 300);
+    let code = "";
+    try {
+      const j = JSON.parse(text) as { error?: { message?: string; code?: string } };
+      msg = j.error?.message ?? msg;
+      code = j.error?.code ?? "";
+    } catch {
+      /* not JSON */
+    }
+    if (res.status === 401) throw new MisGraphError(401, "Microsoft rejected the connection. Please reconnect the account.", true);
+    if (res.status === 403)
+      throw new MisGraphError(403, `MailPilot isn't allowed to edit this file (${msg}). Click "Allow writing" on the Stuck Tasks page, and check that the connected account can edit the file.`);
+    if (res.status === 404) throw new MisGraphError(404, "File or sheet not found — it may have been moved, renamed or deleted.");
+    if (res.status === 423 || /locked|EditModeCannotAcquireLock/i.test(code + msg))
+      throw new MisGraphError(423, "The file is locked for editing (someone has it open in desktop Excel without AutoSave). MailPilot will try again.");
+    throw new MisGraphError(res.status, `Microsoft Graph error ${res.status}: ${msg}`);
+  }
+  if (res.status === 204) return null as T;
+  const text = await res.text();
+  return (text ? JSON.parse(text) : null) as T;
+}
+
+const sheetPath = (driveId: string, itemId: string, sheet: string) =>
+  `/drives/${encodeURIComponent(driveId)}/items/${encodeURIComponent(itemId)}/workbook/worksheets('${encodeURIComponent(sheet.replace(/'/g, "''"))}')`;
+const rangePath = (driveId: string, itemId: string, sheet: string, address: string) =>
+  `${sheetPath(driveId, itemId, sheet)}/range(address='${encodeURIComponent(address)}')`;
+
+export interface CellFont {
+  color: string | null;
+  bold: boolean | null;
+}
+
+/** One cell's current value and font (to check it is still empty and to put the font back later). */
+export async function readCell(token: string, driveId: string, itemId: string, sheet: string, cell: string): Promise<{ value: unknown; font: CellFont }> {
+  const r = await graphWrite<{ values?: unknown[][] }>(token, "GET", `${rangePath(driveId, itemId, sheet, cell)}?$select=values`);
+  const f = await graphWrite<{ color?: string; bold?: boolean }>(token, "GET", `${rangePath(driveId, itemId, sheet, cell)}/format/font?$select=color,bold`).catch(
+    () => ({}) as { color?: string; bold?: boolean },
+  );
+  return { value: r?.values?.[0]?.[0] ?? "", font: { color: f.color ?? null, bold: f.bold ?? null } };
+}
+
+/** Writes text into one cell (or a row of cells) and sets its font. */
+export async function writeRange(
+  token: string,
+  driveId: string,
+  itemId: string,
+  sheet: string,
+  address: string,
+  values: unknown[][],
+  font?: { color?: string | null; bold?: boolean | null },
+): Promise<void> {
+  await graphWrite(token, "PATCH", rangePath(driveId, itemId, sheet, address), { values });
+  if (font && (font.color || font.bold !== undefined)) {
+    const body: Record<string, unknown> = {};
+    if (font.color) body.color = font.color;
+    if (font.bold !== undefined && font.bold !== null) body.bold = font.bold;
+    await graphWrite(token, "PATCH", `${rangePath(driveId, itemId, sheet, address)}/format/font`, body);
+  }
+}
+
+/** Puts a cell's font back (after the employee replaced MailPilot's reminder with their own text). */
+export async function setFont(token: string, driveId: string, itemId: string, sheet: string, address: string, font: CellFont): Promise<void> {
+  const body: Record<string, unknown> = { color: font.color || "#000000" };
+  if (font.bold !== null) body.bold = font.bold;
+  await graphWrite(token, "PATCH", `${rangePath(driveId, itemId, sheet, address)}/format/font`, body);
+}
+
+/** The "MailPilot Flags" sheet's rows (adds the sheet with its header row when missing). Returns the next free row number. */
+export async function ensureFlagsSheet(token: string, driveId: string, itemId: string, header: string[]): Promise<{ nextRow: number; values: unknown[][] }> {
+  const base = `/drives/${encodeURIComponent(driveId)}/items/${encodeURIComponent(itemId)}/workbook/worksheets`;
+  const list = await graphWrite<{ value: { name: string }[] }>(token, "GET", `${base}?$select=name`);
+  if (!list.value.some((w) => w.name === FLAGS_SHEET_NAME)) {
+    await graphWrite(token, "POST", `${base}/add`, { name: FLAGS_SHEET_NAME });
+    const last = String.fromCharCode(64 + header.length);
+    await writeRange(token, driveId, itemId, FLAGS_SHEET_NAME, `A1:${last}1`, [header], { bold: true });
+    await graphWrite(token, "PATCH", `${rangePath(driveId, itemId, FLAGS_SHEET_NAME, `A1:${last}1`)}/format/fill`, { color: "#FDECEC" }).catch(() => undefined);
+    await graphWrite(token, "POST", `${rangePath(driveId, itemId, FLAGS_SHEET_NAME, `A:${last}`)}/format/autofitColumns`).catch(() => undefined);
+    return { nextRow: 2, values: [header] };
+  }
+  const used = await graphWrite<{ address?: string; values?: unknown[][] }>(token, "GET", `${sheetPath(driveId, itemId, FLAGS_SHEET_NAME)}/usedRange(valuesOnly=true)?$select=address,values`);
+  const values = used?.values ?? [];
+  const { firstRow } = topLeftOf(used?.address);
+  return { nextRow: Math.max(2, firstRow + values.length), values };
 }

@@ -16,6 +16,7 @@ import { purgeOldMisChecks, runAllMisChecks } from "./services/misService";
 import { runDueMisEmails } from "./services/misEmail";
 import { retryRevokedAccounts } from "./services/mailAccountRecovery";
 import { runDueCompanyEmails } from "./services/companyEmail";
+import { runDueStuckTasks } from "./services/misStuckJob";
 
 /**
  * Registers all scheduled jobs. Called once from server.ts at startup.
@@ -288,6 +289,20 @@ export function startScheduler() {
   // Custom emails to everyone that are scheduled for later: checked every minute.
   cron.schedule("* * * * *", () => void runDueCompanyEmails().catch((e) => console.error("[Scheduler] company email failed:", e)), { timezone: "UTC" });
   cron.schedule("*/5 * * * *", () => void runDueMisEmails().catch((e) => console.error("[Scheduler] MIS email failed:", e)), { timezone: "UTC" });
+
+  // Stuck-Task Red Flag: the daily run at the MIS deadline (12:00 PM), and reminders waiting for their box.
+  let stuckRunning = false;
+  cron.schedule("*/10 * * * *", async () => {
+    if (stuckRunning) return;
+    stuckRunning = true;
+    try {
+      await runDueStuckTasks();
+    } catch (e) {
+      console.error("[Scheduler] stuck tasks failed:", e);
+    } finally {
+      stuckRunning = false;
+    }
+  });
 
   cron.schedule("35 * * * *", () => void purgeOldMisChecks().catch((e) => console.error("[Scheduler] MIS prune failed:", e)), { timezone: "UTC" });
 

@@ -700,6 +700,61 @@ model MisIntimationReport {
   @@unique([companyId, reportDate])
 }
 
+// Stuck-Task Red Flag (one row per company): when an employee keeps writing
+// "to be done" against the same task, MailPilot writes a red reminder in the
+// next working day's box of their MIS (services/misStuckJob.ts).
+model MisStuckSettings {
+  id             String    @id @default(uuid())
+  companyId      String    @unique
+  mode           String    @default("OFF") // OFF | PREVIEW (find + show only) | WRITE
+  writeAll       Boolean   @default(false) // WRITE: for everyone; false = only the people in writeFor
+  writeFor       Json? // employee ids writing is switched on for
+  threshold      Int       @default(3) // working days in a row
+  phrases        String?   @db.Text // one per line; empty = the default list
+  emailEmployee  Boolean   @default(true)
+  lastRunDate    String? // YYYY-MM-DD (India) of the last daily run
+  lastRunAt      DateTime?
+  lastRunSummary Json?
+  updatedById    String?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+}
+
+// One stuck task: the same task "pending" for N working days in a row.
+model MisStuckTask {
+  id            String    @id @default(uuid())
+  companyId     String
+  employeeId    String
+  sourceId      String
+  taskKey       String // stable id of the task in the file (sheet | row)
+  task          String // the task's name as written in the MIS
+  layout        String // DAY_COLUMNS | DAY_BLOCKS | DAY_ROWS
+  sheet         String
+  sinceDate     DateTime  @db.Date // first day of the streak
+  lastDate      DateTime  @db.Date // last day "pending" was written
+  days          Int
+  lastText      String?
+  lastCell      String?
+  // PREVIEW | WAITING (box not there yet) | WRITTEN (in the box) | ON_FLAGS_SHEET | FAILED | RESOLVED | EXPIRED
+  status        String
+  targetDate    DateTime? @db.Date
+  targetSheet   String?
+  targetCell    String?
+  prevFontColor String?
+  prevFontBold  Boolean?
+  flagsRow      Int?
+  note          String?   @db.Text
+  writes        Json? // [{ at, date, sheet, cell, text }]
+  emailedAt     DateTime?
+  resolvedAt    DateTime?
+  resolvedNote  String?
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  @@unique([sourceId, taskKey, sinceDate])
+  @@index([companyId, status])
+}
+
 model MisEmailLog {
   id         String   @id @default(uuid())
   companyId  String

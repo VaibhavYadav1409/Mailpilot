@@ -25,6 +25,7 @@ import {
   readWorkbook,
   resolveShareLink,
   scopesAllowMail,
+  scopesAllowWrite,
 } from "./misMicrosoft";
 import { addDays, availableDates, businessDateString, dateColumnValue } from "./msiService";
 import { DEFAULT_CALENDAR, focusLabels, forPerson, getWorkCalendar, isWorkingDay, lastWorkingDays, type WorkCalendar } from "./workCalendar";
@@ -80,12 +81,14 @@ export async function getMisConnection(companyId: string) {
         connectedAt: c.createdAt.toISOString(),
         /** Mail.Send granted — the nightly MIS email can be sent from this account. */
         canSendMail: scopesAllowMail(c.scopes),
+        /** Files.ReadWrite.All granted — the Stuck-Task Red Flag can write its reminders. */
+        canWrite: scopesAllowWrite(c.scopes),
       }
     : { connected: false as const };
 }
 
-export async function completeMisConnect(companyId: string, employeeId: string, code: string) {
-  const t = await exchangeMisCode(code);
+export async function completeMisConnect(companyId: string, employeeId: string, code: string, opts: { write?: boolean } = {}) {
+  const t = await exchangeMisCode(code, opts);
   await prisma.misConnection.upsert({
     where: { companyId },
     create: { companyId, accountEmail: t.email, refreshTokenEnc: encryptToken(t.refreshToken), connectedById: employeeId, scopes: t.scopes },

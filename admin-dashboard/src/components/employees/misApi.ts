@@ -12,6 +12,8 @@ export interface MisConnection {
   lastError?: string | null;
   /** Mail.Send granted — the nightly MIS emails can be sent from this account. */
   canSendMail?: boolean;
+  /** Files.ReadWrite.All granted — Stuck-Task reminders can be written. */
+  canWrite?: boolean;
 }
 
 export interface MisCheck {
