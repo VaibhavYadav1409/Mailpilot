@@ -19,6 +19,7 @@ import { notificationsRouter } from "./routes/notifications";
 import { reportsRouter } from "./routes/reports";
 import { msiRouter } from "./routes/msi";
 import { misRouter } from "./routes/mis";
+import { labRouter } from "./routes/lab";
 import { initSockets } from "./sockets";
 import { startScheduler } from "./scheduler";
 import { ensureSchema } from "./lib/ensureSchema";
@@ -81,6 +82,8 @@ app.use("/api/reports", reportsRouter);
 // MSI Daily Work Report — employee daily submissions + CEO overview (see routes/msi.ts).
 app.use("/api/msi", msiRouter);
 app.use("/api/mis", misRouter);
+// Testing Lab: the December features, sandboxed — read-only, emails only to a test address.
+app.use("/api/lab", labRouter);
 // Phase 8 complete: scheduled analytics rollup, notification rules engine,
 // and scheduled report generation are wired in below via startScheduler().
 

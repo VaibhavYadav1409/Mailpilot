@@ -755,6 +755,20 @@ model MisStuckTask {
   @@index([companyId, status])
 }
 
+// Testing Lab (Dec 2026): the lab's own settings and drafts (test email address,
+// 2027 holiday draft). Nothing else in MailPilot reads this table.
+model MisLabState {
+  id          String   @id @default(uuid())
+  companyId   String
+  key         String
+  value       Json
+  updatedById String?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@unique([companyId, key])
+}
+
 model MisEmailLog {
   id         String   @id @default(uuid())
   companyId  String

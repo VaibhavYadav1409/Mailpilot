@@ -677,6 +677,9 @@ async function collect(companyId: string, now: Date, opts: { employeeId?: string
   return { people, t };
 }
 
+/** Everyone's MIS for the due day, as the 9:30 / 12:00 emails see it (Testing Lab uses it read-only). */
+export const collectPeople = collect;
+
 /** Who gets the 9:30 warning: an MIS file, not submitted / incomplete, and not marked leave/holiday by HR. */
 export const needsWarning = (p: PersonData) =>
   p.hasMis && !p.leave && (p.status === "MISSING" || p.status === "INCOMPLETE") && !(p.manual && p.code !== "CM");

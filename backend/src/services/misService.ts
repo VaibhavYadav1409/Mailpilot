@@ -89,6 +89,10 @@ export async function getMisConnection(companyId: string) {
 
 export async function completeMisConnect(companyId: string, employeeId: string, code: string, opts: { write?: boolean } = {}) {
   const t = await exchangeMisCode(code, opts);
+  // Dec 2026: "Allow writing" was signed in as admin@ instead of contactus@ — admin@ couldn't open
+  // any MIS file (and has no mailbox), so no MIS email went out for a week. Never switch to an
+  // account that can't open the files already linked.
+  await assertAccountCanOpenFiles(companyId, t.accessToken, t.email);
   await prisma.misConnection.upsert({
     where: { companyId },
     create: { companyId, accountEmail: t.email, refreshTokenEnc: encryptToken(t.refreshToken), connectedById: employeeId, scopes: t.scopes },
@@ -106,6 +110,38 @@ export async function completeMisConnect(companyId: string, employeeId: string, 
   await prisma.misSource.updateMany({ where: { companyId }, data: { lastCheckedAt: null } });
   void runMisChecks(companyId, { force: true }).catch((e) => console.error("[MIS] check after connect failed:", e));
   return t.email;
+}
+
+/**
+ * Opens up to 5 of the linked MIS files with the new account. If there are linked files and
+ * it can open none of them, the sign-in is refused and the old connection is kept.
+ */
+export async function assertAccountCanOpenFiles(companyId: string, token: string, email: string) {
+  const sources = await prisma.misSource.findMany({
+    where: { companyId, driveId: { not: null }, itemId: { not: null }, employee: { status: { not: "SUSPENDED" } } },
+    select: { driveId: true, itemId: true },
+    take: 5,
+    orderBy: { createdAt: "asc" },
+  });
+  if (!sources.length) return;
+  let denied = 0;
+  for (const s of sources) {
+    try {
+      await getItemInfo(token, s.driveId!, s.itemId!);
+      return; // at least one file opens — this is the right account
+    } catch (e) {
+      if (e instanceof MisGraphError && (e.status === 403 || e.status === 404)) denied++;
+      else return; // a network hiccup is not a reason to refuse
+    }
+  }
+  if (denied === sources.length) {
+    const current = await prisma.misConnection.findUnique({ where: { companyId }, select: { accountEmail: true } });
+    const keep = current && current.accountEmail.toLowerCase() !== email.toLowerCase() ? ` MailPilot is still connected as ${current.accountEmail}.` : "";
+    throw new MisError(
+      409,
+      `You signed in as ${email}, but that account can't open the MIS files (tried ${denied}). Sign in with the account that owns the MIS files (contactus@farsightshares.com).${keep}`,
+    );
+  }
 }
 
 export async function disconnectMis(companyId: string) {
@@ -432,9 +468,9 @@ const running = new Map<string, Promise<void>>();
  */
 export function runMisChecks(
   companyId: string,
-  opts: { sourceId?: string; employeeId?: string; force?: boolean } = {},
+  opts: { sourceId?: string; employeeId?: string; force?: boolean; dates?: string[] } = {},
 ): Promise<void> {
-  const k = `${companyId}:${opts.sourceId ?? opts.employeeId ?? "*"}`;
+  const k = `${companyId}:${opts.sourceId ?? opts.employeeId ?? "*"}${opts.dates ? `:${opts.dates.join(",")}` : ""}`;
   const inflight = running.get(k);
   if (inflight) return inflight;
   const p = doRun(companyId, opts).finally(() => running.delete(k));
@@ -442,10 +478,11 @@ export function runMisChecks(
   return p;
 }
 
-async function doRun(companyId: string, opts: { sourceId?: string; employeeId?: string; force?: boolean }) {
+async function doRun(companyId: string, opts: { sourceId?: string; employeeId?: string; force?: boolean; dates?: string[] }) {
   const now = new Date();
   const cal = await getWorkCalendar(companyId);
-  const dates = misCheckDates(now, cal); // [last working day, the one before]
+  // [last working day, the one before] — or the past days HR asked to re-check (misHealth.recheckDays).
+  const dates = opts.dates?.length ? opts.dates : misCheckDates(now, cal);
   const sources = await prisma.misSource.findMany({
     where: {
       companyId,

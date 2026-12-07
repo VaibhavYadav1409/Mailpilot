@@ -416,6 +416,36 @@ export function findStuckTasks(sheets: MisSheetInput[], opts: StuckOptions): Stu
 }
 
 /**
+ * Every task's value on each of `dates`, in whichever layout the file uses
+ * (Testing Lab: "same as yesterday" check). Rows/blocks/table rows as in
+ * findStuckTasks.
+ */
+export function taskValuesByDate(
+  sheets: MisSheetInput[],
+  dates: string[],
+  opts: Pick<StuckOptions, "sheetName" | "dateColumn"> & { near: string },
+): { layout: StuckTask["layout"] | null; tasks: { key: string; label: string; byDate: Map<string, { v: unknown; cell: string }> }[]; filled: Set<string> } {
+  const only = opts.sheetName?.trim() ? opts.sheetName.trim().toLowerCase() : null;
+  const candidates = only ? sheets.filter((s) => s.name.trim().toLowerCase() === only) : sheets;
+  const blockLayouts = candidates.map((s) => findBlockLayout(s, opts.near)).filter((l): l is BlockLayout => l !== null);
+  if (blockLayouts.some((l) => l.blocks.some((b) => dates.includes(b.date)))) {
+    const r = blockSeries(blockLayouts, dates);
+    return { layout: "DAY_BLOCKS", tasks: r.series, filled: r.filled };
+  }
+  const colLayouts = candidates.map(findColumnLayout).filter((l): l is ColumnLayout => l !== null);
+  if (colLayouts.some((l) => l.dates.some((d) => dates.includes(d.date)))) {
+    const r = columnSeries(colLayouts, dates);
+    return { layout: "DAY_COLUMNS", tasks: r.series, filled: r.filled };
+  }
+  const rowLayouts = candidates.map((s) => findRowLayout(s, opts.dateColumn?.trim() || null)).filter((l): l is RowLayout => l !== null);
+  if (rowLayouts.length) {
+    const r = rowSeries(rowLayouts, pendingMatcher(null), opts.near);
+    return { layout: "DAY_ROWS", tasks: r.series, filled: r.filled };
+  }
+  return { layout: null, tasks: [], filled: new Set() };
+}
+
+/**
  * Whether a task that was stuck has been updated: the first working day
  * after `lastPendingDate` (up to `upTo`) where the employee wrote something
  * that is not "pending". Returns that day and text, or null.

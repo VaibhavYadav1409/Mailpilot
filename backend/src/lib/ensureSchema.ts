@@ -339,6 +339,18 @@ const STATEMENTS: { migration: string; sql: string }[] = [
 )` },
   { migration: "20261128120000_mis_stuck_tasks", sql: `CREATE UNIQUE INDEX IF NOT EXISTS "MisStuckTask_sourceId_taskKey_sinceDate_key" ON "MisStuckTask"("sourceId", "taskKey", "sinceDate")` },
   { migration: "20261128120000_mis_stuck_tasks", sql: `CREATE INDEX IF NOT EXISTS "MisStuckTask_companyId_status_idx" ON "MisStuckTask"("companyId", "status")` },
+  // Testing Lab (Dec 2026).
+  { migration: "20261207120000_mis_lab_state", sql: `CREATE TABLE IF NOT EXISTS "MisLabState" (
+  "id" TEXT NOT NULL,
+  "companyId" TEXT NOT NULL,
+  "key" TEXT NOT NULL,
+  "value" JSONB NOT NULL,
+  "updatedById" TEXT,
+  "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  "updatedAt" TIMESTAMP(3) NOT NULL,
+  CONSTRAINT "MisLabState_pkey" PRIMARY KEY ("id")
+)` },
+  { migration: "20261207120000_mis_lab_state", sql: `CREATE UNIQUE INDEX IF NOT EXISTS "MisLabState_companyId_key_key" ON "MisLabState"("companyId", "key")` },
 ];
 
 export async function ensureSchema(): Promise<void> {

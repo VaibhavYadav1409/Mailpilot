@@ -16,6 +16,7 @@ import {
 } from "../services/misService";
 import { MisGraphError, buildMisAuthUrl, scopesAllowWrite } from "../services/misMicrosoft";
 import { StuckError, dismissStuckTask, listStuck, runStuckTasks, updateStuckSettings } from "../services/misStuckJob";
+import { getMisHealth, recheckDays } from "../services/misHealth";
 import { prisma } from "../lib/db";
 import { getMisDaysForEmployee } from "../services/msiService";
 import { CircleError, circleWorkbook, getCircleMonth, setCircleMark } from "../services/misCircle";
@@ -889,5 +890,31 @@ misRouter.post("/stuck/:id/close", requireAuth, requireMinRole("ADMIN"), async (
     return res.json(await listStuck(req.user!.companyId));
   } catch (e) {
     return handle(res, e);
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Health (red banner on every admin page) + re-check missed days
+// ---------------------------------------------------------------------------
+
+misRouter.get("/health", requireAuth, requireMinRole("ADMIN"), async (req, res) => {
+  try {
+    return res.json(await getMisHealth(req.user!.companyId));
+  } catch (e) {
+    return handle(res, e);
+  }
+});
+
+misRouter.post("/health/recheck-days", requireAuth, requireMinRole("ADMIN"), async (req, res) => {
+  const days = Array.isArray(req.body?.days) ? (req.body.days as unknown[]).map(String) : [];
+  try {
+    const companyId = req.user!.companyId;
+    // Reading every file for several days takes minutes — answer now, finish in the background.
+    const job = recheckDays(companyId, days);
+    job.catch((e) => console.error("[MIS] re-check days failed:", e instanceof Error ? e.message : e));
+    await Promise.race([job.catch(() => undefined), new Promise((r) => setTimeout(r, 1500))]);
+    return res.json({ started: true, days });
+  } catch (e) {
+    return res.status(400).json({ error: e instanceof Error ? e.message : "Could not start." });
   }
 });
