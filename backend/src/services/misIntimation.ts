@@ -148,7 +148,7 @@ export function periodsIn(text: string): { from: string; to: string }[] {
 /** "Mr. Gurmeet Singh" → "Gurmeet Singh", "Mrs. Shilpa Mam" → "Shilpa", "Mr. Mahender Ji" → "Mahender". */
 export function cleanName(raw: string): string {
   return raw
-    .replace(/^\s*(mr|mrs|ms|miss|dr|shri|smt)\.?\s+/i, "")
+    .replace(/^\s*(mr|mrs|ms|miss|dr|shri|smt)(\.\s*|\s+)/i, "") // "Ms.Diya" (no space) too
     .replace(/\s+(ji|mam|ma'am|maam|madam|sir)\.?\s*$/i, "")
     .replace(/\s+/g, " ")
     .trim();

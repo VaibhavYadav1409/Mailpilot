@@ -17,6 +17,7 @@ import {
 import { MisGraphError, buildMisAuthUrl, scopesAllowWrite } from "../services/misMicrosoft";
 import { StuckError, dismissStuckTask, listStuck, runStuckTasks, updateStuckSettings } from "../services/misStuckJob";
 import { getMisHealth, recheckDays } from "../services/misHealth";
+import { AttendanceError, attendanceXlsx, getAttendanceMonth } from "../services/attendance";
 import { prisma } from "../lib/db";
 import { getMisDaysForEmployee } from "../services/msiService";
 import { CircleError, circleWorkbook, getCircleMonth, setCircleMark } from "../services/misCircle";
@@ -110,7 +111,7 @@ export const misRouter = Router();
 const OAUTH_STATE_SECRET = process.env.OAUTH_STATE_SECRET as string;
 
 function handle(res: Response, e: unknown) {
-  if (e instanceof MisError || e instanceof MisGraphError || e instanceof CircleError || e instanceof HolidayError || e instanceof MisEmailError || e instanceof LeaveError || e instanceof WeeklyError || e instanceof StuckError)
+  if (e instanceof MisError || e instanceof MisGraphError || e instanceof CircleError || e instanceof HolidayError || e instanceof MisEmailError || e instanceof LeaveError || e instanceof WeeklyError || e instanceof StuckError || e instanceof AttendanceError)
     return res.status(e.status).json({ error: e.message });
   console.error("[MIS] request failed:", e);
   return res.status(500).json({ error: "Something went wrong. Please try again." });
@@ -916,5 +917,31 @@ misRouter.post("/health/recheck-days", requireAuth, requireMinRole("ADMIN"), asy
     return res.json({ started: true, days });
   } catch (e) {
     return res.status(400).json({ error: e instanceof Error ? e.message : "Could not start." });
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Attendance (from the Daily Intimation Reports) — separate from MIS
+// ---------------------------------------------------------------------------
+
+misRouter.get("/attendance", requireAuth, requireMinRole("ADMIN"), async (req, res) => {
+  try {
+    return res.json(await getAttendanceMonth(req.user!.companyId, typeof req.query.month === "string" ? req.query.month : undefined));
+  } catch (e) {
+    return handle(res, e);
+  }
+});
+
+misRouter.get("/attendance/export", requireAuth, requireMinRole("ADMIN"), async (req, res) => {
+  try {
+    const { name, file } = await attendanceXlsx(req.user!.companyId, typeof req.query.month === "string" ? req.query.month : undefined);
+    res.setHeader("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+    res.setHeader("Content-Length", String(file.length));
+    res.setHeader("Content-Disposition", `attachment; filename="${name}"; filename*=UTF-8''${encodeURIComponent(name)}`);
+    res.setHeader("Access-Control-Expose-Headers", "Content-Disposition");
+    res.setHeader("Cache-Control", "private, no-store");
+    return res.end(file);
+  } catch (e) {
+    return handle(res, e);
   }
 });

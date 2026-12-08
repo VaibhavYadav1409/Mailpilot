@@ -105,7 +105,7 @@ export function IntimationReportCard({ canEdit }: { canEdit: boolean }) {
   const [openId, setOpenId] = useState<string | null>(null);
   const { data } = useQuery({ queryKey: ['mis-intimation'], queryFn: async () => (await api.get<{ reports: Report[] }>('/mis/leaves/intimation')).data });
   const refresh = () => {
-    for (const k of ['mis-intimation', 'mis-leaves', 'mis-circle', 'msi-admin', 'mis-sources']) qc.invalidateQueries({ queryKey: [k] });
+    for (const k of ['mis-intimation', 'mis-leaves', 'mis-circle', 'msi-admin', 'mis-sources', 'attendance']) qc.invalidateQueries({ queryKey: [k] });
   };
   const del = useMutation({
     mutationFn: (id: string) => api.delete(`/mis/leaves/intimation/${id}`),

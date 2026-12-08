@@ -291,6 +291,16 @@ export function matchPersonByName<T extends { name: string; email: string }>(sta
         const b = firstOf(p.name);
         return a.length >= 5 && b.length >= 5 && editDistance(a, b) <= 2;
       }),
+    ) ??
+    // Same first name, surname spelt differently: "Manoj Goel" → Manoj Goyal (not Manoj Kapoor).
+    one(
+      staff.filter((p) => {
+        const [pf, ...pr] = p.name.trim().split(/\s+/);
+        const [nf, ...nr] = name.split(/\s+/);
+        const ps = word(pr.join(""));
+        const ns = word(nr.join(""));
+        return word(pf) === word(nf ?? "") && ps.length >= 3 && ns.length >= 3 && editDistance(ps, ns) <= 2;
+      }),
     )
   );
 }
