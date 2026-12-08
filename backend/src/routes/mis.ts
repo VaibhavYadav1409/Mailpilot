@@ -18,6 +18,7 @@ import { MisGraphError, buildMisAuthUrl, scopesAllowWrite } from "../services/mi
 import { StuckError, dismissStuckTask, listStuck, runStuckTasks, updateStuckSettings } from "../services/misStuckJob";
 import { getMisHealth, recheckDays } from "../services/misHealth";
 import { AttendanceError, attendanceXlsx, getAttendanceMonth } from "../services/attendance";
+import { getStaffSummary, staffSummaryXlsx } from "../services/staffSummary";
 import { prisma } from "../lib/db";
 import { getMisDaysForEmployee } from "../services/msiService";
 import { CircleError, circleWorkbook, getCircleMonth, setCircleMark } from "../services/misCircle";
@@ -27,7 +28,7 @@ import { deleteIntimationReport, intimationImage, listIntimationReports, uploadI
 import { applyMasterList, parseMasterList, planMasterList } from "../services/misMasterList";
 import { cancelCompanyEmail, createCompanyEmail, listCompanyEmails, sendCompanyEmailTest } from "../services/companyEmail";
 import { WeeklyError, deleteWeeklyReport, listWeekly, setWeekly, uploadWeeklyReport, weeklyReportFile } from "../services/misWeekly";
-import {
+import { setAttendanceDay,
   LeaveError,
   createLeave,
   deleteLeave,
@@ -932,9 +933,50 @@ misRouter.get("/attendance", requireAuth, requireMinRole("ADMIN"), async (req, r
   }
 });
 
+/** HR sets one day for one person: planned leave (no cut), unplanned leave / absent (cut), or CLEAR. */
+misRouter.post("/attendance/day", requireAuth, requireMinRole("ADMIN"), async (req, res) => {
+  const body = z
+    .object({ employeeId: z.string().uuid(), date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/), decision: z.enum(["PLANNED", "EMERGENCY", "ABSENT", "CLEAR"]) })
+    .safeParse(req.body);
+  if (!body.success) return res.status(400).json({ error: "Choose a person, a day and what to set." });
+  try {
+    await setAttendanceDay(req.user!.companyId, req.user!.employeeId, body.data.employeeId, body.data.date, body.data.decision);
+    leaveChanged(req.user!.companyId);
+    return res.json({ success: true });
+  } catch (e) {
+    return handle(res, e);
+  }
+});
+
 misRouter.get("/attendance/export", requireAuth, requireMinRole("ADMIN"), async (req, res) => {
   try {
     const { name, file } = await attendanceXlsx(req.user!.companyId, typeof req.query.month === "string" ? req.query.month : undefined);
+    res.setHeader("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+    res.setHeader("Content-Length", String(file.length));
+    res.setHeader("Content-Disposition", `attachment; filename="${name}"; filename*=UTF-8''${encodeURIComponent(name)}`);
+    res.setHeader("Access-Control-Expose-Headers", "Content-Disposition");
+    res.setHeader("Cache-Control", "private, no-store");
+    return res.end(file);
+  } catch (e) {
+    return handle(res, e);
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Staff Summary — attendance and MIS numbers on one page
+// ---------------------------------------------------------------------------
+
+misRouter.get("/staff-summary", requireAuth, requireMinRole("ADMIN"), async (req, res) => {
+  try {
+    return res.json(await getStaffSummary(req.user!.companyId, typeof req.query.month === "string" ? req.query.month : undefined));
+  } catch (e) {
+    return handle(res, e);
+  }
+});
+
+misRouter.get("/staff-summary/export", requireAuth, requireMinRole("ADMIN"), async (req, res) => {
+  try {
+    const { name, file } = await staffSummaryXlsx(req.user!.companyId, typeof req.query.month === "string" ? req.query.month : undefined);
     res.setHeader("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
     res.setHeader("Content-Length", String(file.length));
     res.setHeader("Content-Disposition", `attachment; filename="${name}"; filename*=UTF-8''${encodeURIComponent(name)}`);

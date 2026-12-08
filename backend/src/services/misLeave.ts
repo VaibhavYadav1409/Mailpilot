@@ -481,6 +481,8 @@ export interface LeaveDay {
   type: LeaveType;
   code: "OL" | "EL" | "A" | "SO";
   reason: string;
+  /** Added or changed by HR in MailPilot (Leave Records or the Attendance page) — beats the form and the report. */
+  byHr?: boolean;
 }
 
 /** Approved leave per "employeeId|date" between two dates (inclusive). */
@@ -508,9 +510,13 @@ export async function leaveMap(companyId: string, from: string, to: string, empl
         ? " — added in MailPilot"
         : "";
     const reason = `${LEAVE_LABEL[type]} ${lf === lt ? shortDate(lf) : `${shortDate(lf)} – ${shortDate(lt)}`}${asked}${r.reason ? `: ${r.reason.slice(0, 120)}` : ""}.`;
+    const byHr = r.source === "MANUAL";
     for (const d of expandDates(lf < from ? from : lf, lt > to ? to : lt)) {
-      // An emergency leave over a planned one (or the other way round): the first record wins.
-      if (!out.has(`${r.employeeId}|${d}`)) out.set(`${r.employeeId}|${d}`, { leaveId: r.id, type, code: LEAVE_CODE[type], reason });
+      // An emergency leave over a planned one (or the other way round): the first record wins —
+      // except that what HR set in MailPilot beats the leave form and the Intimation Report.
+      const k = `${r.employeeId}|${d}`;
+      const had = out.get(k);
+      if (!had || (byHr && !had.byHr)) out.set(k, { leaveId: r.id, type, code: LEAVE_CODE[type], reason, byHr });
     }
   }
   return out;
@@ -584,4 +590,26 @@ function sendNewResponse(e) {
   send_("submit", toRows_(headers, row));
 }
 `;
+}
+
+/** Marks the one-day leave records made from the Attendance page. */
+export const ATTENDANCE_NOTE = "Set on the Attendance page";
+
+/**
+ * HR's decision for one person on one day (Attendance page):
+ *   PLANNED   planned leave — no salary cut
+ *   EMERGENCY unplanned leave — 1 day's salary cut
+ *   ABSENT    absent — 1 day's salary cut
+ *   CLEAR     remove HR's decision (back to the report / leave form)
+ * Saved as a one-day leave record (source MANUAL), which wins over the form
+ * and the report for that day — so the MIS Circle Report shows it too.
+ */
+export async function setAttendanceDay(companyId: string, actorId: string, employeeId: string, date: string, decision: "PLANNED" | "EMERGENCY" | "ABSENT" | "CLEAR") {
+  if (!ISO.test(date) || Number.isNaN(Date.parse(date))) throw new LeaveError(400, "Invalid date.");
+  const e = await checkPerson(companyId, employeeId);
+  if (!e) throw new LeaveError(400, "Choose the person.");
+  await prisma.misLeave.deleteMany({ where: { companyId, employeeId, source: "MANUAL", note: ATTENDANCE_NOTE, fromDate: dateValue(date), toDate: dateValue(date) } });
+  if (decision === "CLEAR") return null;
+  const reason = decision === "PLANNED" ? "Planned leave — set by HR (no salary cut)" : decision === "EMERGENCY" ? "Unplanned leave — set by HR (salary cut)" : "Absent — set by HR (salary cut)";
+  return createLeave(companyId, actorId, { employeeId, from: date, to: date, type: decision, reason, note: ATTENDANCE_NOTE });
 }

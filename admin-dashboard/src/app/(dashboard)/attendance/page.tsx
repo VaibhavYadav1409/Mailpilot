@@ -1,8 +1,8 @@
 'use client';
 
 import { useMemo, useState } from 'react';
-import { useMutation, useQuery } from '@tanstack/react-query';
-import { AlertTriangle, ChevronDown, ChevronUp, Download, Loader2, UserCheck } from 'lucide-react';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { AlertTriangle, ChevronDown, ChevronUp, Download, Loader2, UserCheck, X } from 'lucide-react';
 import api from '@/services/api';
 import { PageHeader } from '@/components/layout/PageHeader';
 import { IntimationReportCard } from '@/components/mis/IntimationReportCard';
@@ -25,6 +25,9 @@ interface Summary {
   wfh: number;
   absent: number;
   leave: number;
+  plannedLeave: number;
+  unplannedLeave: number;
+  cutDays: number;
   saturdayOff: number;
   toCheck: number;
   noReport: number;
@@ -40,7 +43,7 @@ interface Data {
   codes: { code: Code; label: string }[];
   missingReports: string[];
   unmatched: { date: string; name: string; text: string }[];
-  totals: { people: number; workingDaysSoFar: number; reportsUploaded: number; absentDays: number; leaveDays: number; presentToday: number | null };
+  totals: { people: number; workingDaysSoFar: number; reportsUploaded: number; absentDays: number; cutDays: number; leaveDays: number; presentToday: number | null };
   rules: string[];
 }
 
@@ -65,6 +68,15 @@ export default function AttendancePage() {
   const [month, setMonth] = useState(() => new Date().toISOString().slice(0, 7));
   const [showUpload, setShowUpload] = useState(false);
   const [showRules, setShowRules] = useState(false);
+  const [pick, setPick] = useState<{ employeeId: string; name: string; date: string; code: Code | null; note: string | null } | null>(null);
+  const qc = useQueryClient();
+  const setDay = useMutation({
+    mutationFn: async (decision: 'PLANNED' | 'EMERGENCY' | 'ABSENT' | 'CLEAR') => api.post('/mis/attendance/day', { employeeId: pick!.employeeId, date: pick!.date, decision }),
+    onSuccess: () => {
+      setPick(null);
+      for (const k of ['attendance', 'staff-summary', 'mis-circle', 'mis-leaves']) qc.invalidateQueries({ queryKey: [k] });
+    },
+  });
   const q = useQuery({ queryKey: ['attendance', month], queryFn: async () => (await api.get<Data>('/mis/attendance', { params: { month } })).data });
   const dl = useMutation({
     mutationFn: async () => {
@@ -115,7 +127,7 @@ export default function AttendancePage() {
             {[
               ['Staff', d.totals.people, ''],
               [d.totals.presentToday === null ? "Today's report" : 'Present today', d.totals.presentToday === null ? 'Not uploaded' : `${d.totals.presentToday} / ${d.totals.people}`, d.totals.presentToday === null ? 'text-amber-600 text-base' : 'text-emerald-600'],
-              ['Absent days (month)', d.totals.absentDays, 'text-red-600'],
+              ['Salary days cut (attendance)', d.totals.cutDays, 'text-red-600'],
               ['Reports uploaded', `${d.totals.reportsUploaded} / ${d.totals.workingDaysSoFar} working days`, 'text-base'],
             ].map(([l, v, c]) => (
               <div key={l as string} className="glass-card p-4">
@@ -165,7 +177,7 @@ export default function AttendancePage() {
                       <div className="text-[9px]">{x.dow.slice(0, 2)}</div>
                     </th>
                   ))}
-                  {['Present', 'Late', '½', 'WFH', 'Absent', 'Leave', '%'].map((h) => (
+                  {['Present', 'Late', '½', 'WFH', 'Absent', 'Planned leave', 'Unplanned leave', 'Days cut', '%'].map((h) => (
                     <th key={h} className="px-1.5 text-center font-medium text-gray-500">
                       {h}
                     </th>
@@ -179,8 +191,15 @@ export default function AttendancePage() {
                     {d.days.map((x) => {
                       const c = r.cells[x.date];
                       return (
-                        <td key={x.date} title={c.code ? `${dmy(x.date)} — ${d.codes.find((k) => k.code === c.code)?.label ?? c.code}${c.note ? `\n${c.note}` : ''}` : undefined}>
-                          <div className={cn('w-8 h-7 rounded flex items-center justify-center text-[10px] font-semibold', c.code ? CLS[c.code] : '')}>{c.code ? SHORT[c.code] : ''}</div>
+                        <td key={x.date} title={c.code ? `${dmy(x.date)} — ${d.codes.find((k) => k.code === c.code)?.label ?? c.code}${c.note ? `\n${c.note}` : ''}${c.code !== 'OFF' ? '\nClick to change' : ''}` : undefined}>
+                          <button
+                            type="button"
+                            disabled={c.code === 'OFF' || x.date > d.today}
+                            onClick={() => setPick({ employeeId: r.employeeId, name: r.name, date: x.date, code: c.code, note: c.note })}
+                            className={cn('w-8 h-7 rounded flex items-center justify-center text-[10px] font-semibold', c.code ? CLS[c.code] : '', c.code !== 'OFF' && x.date <= d.today && 'hover:ring-2 hover:ring-primary cursor-pointer')}
+                          >
+                            {c.code ? SHORT[c.code] : ''}
+                          </button>
                         </td>
                       );
                     })}
@@ -189,13 +208,56 @@ export default function AttendancePage() {
                     <td className="text-center">{r.summary.halfDay || ''}</td>
                     <td className="text-center">{r.summary.wfh || ''}</td>
                     <td className={cn('text-center', r.summary.absent && 'font-semibold text-red-600')}>{r.summary.absent || ''}</td>
-                    <td className="text-center">{r.summary.leave || ''}</td>
+                    <td className="text-center text-blue-600">{r.summary.plannedLeave || ''}</td>
+                    <td className={cn('text-center', r.summary.unplannedLeave && 'font-semibold text-purple-600')}>{r.summary.unplannedLeave || ''}</td>
+                    <td className={cn('text-center', r.summary.cutDays && 'font-bold text-red-700')}>{r.summary.cutDays || ''}</td>
                     <td className="text-center text-gray-600">{r.summary.pct === null ? '—' : `${r.summary.pct}%`}</td>
                   </tr>
                 ))}
               </tbody>
             </table>
           </div>
+
+          {pick && (
+            <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 p-4" onClick={() => !setDay.isPending && setPick(null)}>
+              <div className="glass-card bg-white dark:bg-gray-900 p-5 w-full max-w-sm space-y-3" onClick={(e) => e.stopPropagation()}>
+                <div className="flex items-start gap-2">
+                  <div className="flex-1">
+                    <p className="font-semibold">{pick.name}</p>
+                    <p className="text-sm text-gray-500">
+                      {new Date(`${pick.date}T00:00:00Z`).toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long', timeZone: 'UTC' })} — now:{' '}
+                      <b>{pick.code ? d.codes.find((k) => k.code === pick.code)?.label : '—'}</b>
+                    </p>
+                    {pick.note && <p className="text-xs text-gray-500 mt-1">{pick.note}</p>}
+                  </div>
+                  <button onClick={() => setPick(null)} className="text-gray-400 hover:text-gray-600">
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+                <div className="grid gap-2">
+                  {(
+                    [
+                      ['PLANNED', 'Planned leave', 'No salary cut', 'bg-blue-500'],
+                      ['EMERGENCY', 'Unplanned leave', '1 day salary cut', 'bg-purple-500'],
+                      ['ABSENT', 'Absent', '1 day salary cut', 'bg-red-600'],
+                    ] as const
+                  ).map(([k, label, hint, dot]) => (
+                    <button key={k} onClick={() => setDay.mutate(k)} disabled={setDay.isPending} className="btn-secondary text-sm flex items-center gap-2 justify-start">
+                      <span className={cn('w-3 h-3 rounded-full', dot)} />
+                      <span className="font-medium">{label}</span>
+                      <span className="text-xs text-gray-500 ml-auto">{hint}</span>
+                    </button>
+                  ))}
+                  <button onClick={() => setDay.mutate('CLEAR')} disabled={setDay.isPending} className="text-xs text-gray-500 hover:text-gray-800 dark:hover:text-gray-200 text-left">
+                    Remove my change (go back to the Intimation Report / leave form)
+                  </button>
+                </div>
+                {setDay.isPending && <Loader2 className="w-4 h-4 animate-spin text-gray-400" />}
+                {setDay.error && <p className="text-xs text-red-600">{(setDay.error as any)?.response?.data?.error ?? 'Could not save.'}</p>}
+                <p className="text-[11px] text-gray-500">Your choice beats the report for this day and also shows on the MIS Circle Report.</p>
+              </div>
+            </div>
+          )}
 
           <div className="glass-card p-4 text-xs space-y-3">
             <div className="flex flex-wrap gap-3">

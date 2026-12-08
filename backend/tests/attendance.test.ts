@@ -39,6 +39,18 @@ describe("attendance for one day", () => {
   });
 });
 
+describe("salary cut and HR's own choice", () => {
+  it("HR's choice beats the report (planned leave over 'absent' on the report)", () => {
+    const leave = { leaveId: "l", type: "PLANNED" as const, code: "OL" as const, reason: "Planned leave — set by HR (no salary cut)", byHr: true };
+    expect(day([m("ABSENT", "No intimation")], { leave }).code).toBe("OL");
+    expect(day([m("ABSENT")], { leave: { ...leave, byHr: false } }).code).toBe("A"); // a form leave doesn't beat the report
+  });
+  it("absent and unplanned leave cost a day; planned leave, late, half day don't", () => {
+    const s = summarize(["P", "PL", "PH", "A", "EL", "EL", "OL", "SO", "?", "NR"].map((code) => ({ code: code as never, note: null })));
+    expect(s).toMatchObject({ absent: 1, plannedLeave: 1, unplannedLeave: 2, cutDays: 3 });
+  });
+});
+
 describe("month summary", () => {
   it("present % over present + absent + leave", () => {
     const s = summarize([{ code: "P", note: null }, { code: "PL", note: null }, { code: "A", note: null }, { code: "OL", note: null }, { code: "OFF", note: null }, { code: "NR", note: null }, { code: null, note: null }]);

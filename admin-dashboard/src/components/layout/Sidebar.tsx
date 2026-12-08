@@ -2,7 +2,7 @@
 
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
-import { LayoutDashboard, Users, Building2, BarChart3, Trophy, FileText, Settings, LogOut, Loader2, Plane, ClipboardList, CircleAlert, MailCheck, CalendarCheck, Send, ListTodo, FlaskConical, UserCheck } from 'lucide-react';
+import { LayoutDashboard, Users, Building2, BarChart3, Trophy, FileText, Settings, LogOut, Loader2, Plane, ClipboardList, CircleAlert, MailCheck, CalendarCheck, Send, ListTodo, FlaskConical, UserCheck, LayoutGrid } from 'lucide-react';
 import { cn } from '@/utils/cn';
 import { useAuthStore } from '@/store/authStore';
 import { useLogout } from '@/hooks/useAuthInit';
@@ -26,6 +26,8 @@ const menuItems = [
   { icon: CalendarCheck, label: 'Leave Records', href: '/mis-leave', minRole: 'ADMIN' },
   // Attendance from the Daily Intimation Reports — separate from MIS.
   { icon: UserCheck, label: 'Attendance', href: '/attendance', minRole: 'ADMIN' },
+  // Attendance + MIS numbers for everyone on one page.
+  { icon: LayoutGrid, label: 'Staff Summary', href: '/staff-summary', minRole: 'ADMIN' },
   // "to be done" for days on the same task → red reminder written in the MIS.
   { icon: ListTodo, label: 'Stuck Tasks', href: '/mis-stuck', minRole: 'ADMIN' },
   // December features, sandboxed: reads live data, changes nothing, emails only a test address.

@@ -16,7 +16,7 @@
 import { prisma } from "../lib/db";
 import { Prisma } from "../generated/prisma/client";
 import { emitToCompany } from "../sockets";
-import { buildWorkbook, colName, type XlsxCell, type XlsxStyle } from "../lib/xlsx";
+import { buildWorkbook, colName, type XlsxBook, type XlsxCell, type XlsxStyle } from "../lib/xlsx";
 import { getMisStatusForDate, misFocusDates, type MisEmployeeDay, type MisSourceStatus } from "./misService";
 import { DEFAULT_CALENDAR, deadlineClock, forPerson, getWorkCalendar, offDay, saturdaysOffSet, type WorkCalendar } from "./workCalendar";
 import { leaveMap } from "./misLeave";
@@ -730,6 +730,11 @@ export function deductionExamples(): { circles: number; days: number; why: strin
  *  6. Rules & Codes    — rules, code meanings, worked examples and the month's holidays.
  */
 export function circleWorkbook(data: CircleMonth, opts: { generatedAt?: Date; person?: string } = {}): Buffer {
+  return buildWorkbook(circleBook(data, opts));
+}
+
+/** The Circle Report workbook's tabs (also used inside the Staff Summary download). */
+export function circleBook(data: CircleMonth, opts: { generatedAt?: Date; person?: string } = {}): XlsxBook {
   const styles: XlsxStyle[] = [];
   const style = (s: XlsxStyle) => {
     const key = JSON.stringify(s);
@@ -1175,7 +1180,7 @@ export function circleWorkbook(data: CircleMonth, opts: { generatedAt?: Date; pe
     sheets.push({ name: "Rules & Codes", rows, merges, colWidths: [12, 22, 16, 90], tabColor: "7F7F7F" });
   }
 
-  return buildWorkbook({ styles, sheets });
+  return { styles, sheets };
 }
 
 /** The code shown for an off day in the month data. */

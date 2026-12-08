@@ -221,6 +221,32 @@ export function buildXlsx(sheet: XlsxSheet): Buffer {
   return buildWorkbook({ styles, sheets: [rest] });
 }
 
+/**
+ * Several workbooks' tabs in one file: each book's style numbers are shifted
+ * so they keep pointing at their own styles. Tab names are made unique.
+ */
+export function mergeBooks(books: XlsxBook[]): XlsxBook {
+  const styles: XlsxStyle[] = [];
+  const sheets: XlsxBook["sheets"] = [];
+  const used = new Set<string>();
+  for (const b of books) {
+    const offset = styles.length;
+    styles.push(...b.styles);
+    for (const s of b.sheets) {
+      let name = s.name.slice(0, 31);
+      for (let i = 2; used.has(name.toLowerCase()); i++) name = `${s.name.slice(0, 27)} (${i})`;
+      used.add(name.toLowerCase());
+      sheets.push({
+        ...s,
+        name,
+        // A cell without a style stays unstyled; a styled one points at its own book's style.
+        rows: s.rows.map((row) => row.map((c) => (c !== null && typeof c === "object" && c.s !== undefined ? { ...c, s: c.s + offset } : c))),
+      });
+    }
+  }
+  return { styles, sheets };
+}
+
 const sheetName = (n: string, i: number) => n.replace(/[\\/?*[\]:]/g, " ").trim().slice(0, 31) || `Sheet${i + 1}`;
 
 /** Builds an .xlsx file with one tab per sheet (first tab opens first). */
