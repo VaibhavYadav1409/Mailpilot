@@ -123,3 +123,22 @@ describe("your three reports (23, 24, 26 Oct)", () => {
     expect(plan[0].result).toMatch(/person not found in MailPilot/);
   });
 });
+
+describe("section rule (8 Dec 2026): Advance = planned, Intimation = unplanned", () => {
+  const match = (n: string) => (/naveen/i.test(n) ? { employeeId: "nav", name: "Naveen Pandit" } : /diya/i.test(n) ? { employeeId: "diy", name: "Diya" } : null);
+  it("advance application filled the same day is still planned; intimation leave weeks ahead is still unplanned", () => {
+    const plan = t.planReport(
+      {
+        title: "Intimation Report 10.11.2026",
+        intimations: [{ name: "Ms. Diya", type: "Intimation of Leave 20.11.2026 to 21.11.2026", status: "Informed by Email", reason: "wedding", replacement: "NIL" }],
+        advance: [{ name: "Mr. Naveen Pandit", formDate: "10.11.2026", leaveDates: "10.11.2026 to 15.12.2026", status: "Yes", reason: "marriage", replacement: "Mr. Ankur" }],
+      },
+      "2026-11-10",
+      2,
+      match,
+      () => false,
+    );
+    expect(plan.find((r) => r.section === "ADVANCE")!.leave).toEqual([{ type: "PLANNED", from: "2026-11-10", to: "2026-12-15", submitted: "2026-11-10" }]);
+    expect(plan.find((r) => r.section === "INTIMATION")!.leave).toEqual([{ type: "EMERGENCY", from: "2026-11-20", to: "2026-11-21", submitted: "2026-11-10" }]);
+  });
+});

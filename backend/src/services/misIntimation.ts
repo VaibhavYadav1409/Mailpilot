@@ -10,11 +10,13 @@
  * The photo is uploaded in MailPilot (Leave Records page). An AI vision model
  * only COPIES the cells exactly as written; everything else — dates, leave type,
  * who it is — is decided by the code below, so it is exact and testable:
- *   - Advance leave       → Planned (OL) if the form was filled ≥ noticeDays (2)
- *                           before the leave, else Emergency (EL)
- *   - Intimation of leave → Emergency leave (EL) for the dates written (or the
- *                           report date) — unless an approved leave already
- *                           covers those days (e.g. the advance application)
+ *   - Advance leave       → Planned (OL) — no salary cut (rule of 8 Dec 2026:
+ *                           a name in the "Advance Leave application received"
+ *                           part is planned, however close to the leave it was filled)
+ *   - Intimation of leave → Unplanned / emergency leave (EL) — salary cut, whatever
+ *                           the reason — for the dates written (or the report date),
+ *                           unless an approved leave already covers those days
+ *                           (e.g. the advance application)
  *   - Saturday off        → SO for the report date
  *   - Absent / No intimation → A (absent) for the report date
  *   - Late / Half day / WFH / other → recorded only (the MIS is still needed)
@@ -26,7 +28,7 @@ import { Prisma } from "../generated/prisma/client";
 import { prisma } from "../lib/db";
 import { invokeLLM, isGroqCoolingDown, VISION_MODEL } from "../lib/llm";
 import { deleteMsiFiles, getMsiFile, makeMsiStorageKey, putMsiFile } from "../lib/msiStorage";
-import { classifyLeave, getLeaveSettings, LeaveError, people, type LeaveType } from "./misLeave";
+import { getLeaveSettings, LeaveError, people, type LeaveType } from "./misLeave";
 import { validateFile } from "./msiService";
 import { addDaysTo, shortDate } from "./workCalendar";
 
@@ -219,7 +221,8 @@ export function planReport(
     const filled = datesIn(a.formDate)[0] ?? reportDate;
     const isCovered = (p: { from: string; to: string }) => !!who && covered(who.employeeId, p.from, p.to, "ADVANCE");
     const todo = periods.filter((p) => !isCovered(p));
-    const leave = todo.map((p) => ({ type: classifyLeave(filled, p.from, noticeDays), from: p.from, to: p.to, submitted: filled }));
+    // Rule (8 Dec 2026): a name in the "Advance Leave application received" part = PLANNED leave (no salary cut).
+    const leave = todo.map((p) => ({ type: "PLANNED" as LeaveType, from: p.from, to: p.to, submitted: filled }));
     if (who) advanceBy.set(who.employeeId, [...(advanceBy.get(who.employeeId) ?? []), ...periods]);
     const label = (l: { type: LeaveType; from: string; to: string }) => `${l.type === "PLANNED" ? "Planned leave" : "Emergency leave"} ${span(l.from, l.to)}`;
     out.push({
@@ -254,7 +257,8 @@ export function planReport(
       const todo = list.filter(
         (p) => !(who && (fromAdvance.some((a) => a.from <= p.from && a.to >= p.to) || covered(who.employeeId, p.from, p.to, "INTIMATION"))),
       );
-      leave = todo.map((p) => ({ type: classifyLeave(reportDate, p.from, noticeDays), from: p.from, to: p.to, submitted: reportDate }));
+      // Rule (8 Dec 2026): leave only in the Intimation part = UNPLANNED (emergency) leave — salary cut, whatever the reason.
+      leave = todo.map((p) => ({ type: "EMERGENCY" as LeaveType, from: p.from, to: p.to, submitted: reportDate }));
       mentions = list.filter((p) => !todo.includes(p));
       result = todo.length
         ? leave.map((l) => `${l.type === "PLANNED" ? "Planned leave" : "Emergency leave"} ${span(l.from, l.to)}`).join(", ")
@@ -461,4 +465,17 @@ export async function intimationImage(companyId: string, id: string) {
   const data = await getMsiFile(r.storageReference);
   if (!data) throw new LeaveError(404, "The image is no longer available.");
   return { fileName: r.fileName, fileType: r.fileType, data };
+}
+
+/**
+ * One-off and safe to repeat: leave recorded from earlier Intimation Report
+ * uploads gets the section rule — "Advance Leave application received" =
+ * planned (no cut), "Intimation" = unplanned (cut). Leave HR changed by hand
+ * is left alone. Runs at server start.
+ */
+export async function applySectionRuleToReportLeaves(): Promise<{ planned: number; unplanned: number }> {
+  const base = { source: "REPORT", editedInApp: false, type: { in: ["PLANNED", "EMERGENCY"] } };
+  const planned = await prisma.misLeave.updateMany({ where: { ...base, leaveKind: ADVANCE_KIND, type: "EMERGENCY" }, data: { type: "PLANNED" } });
+  const unplanned = await prisma.misLeave.updateMany({ where: { ...base, OR: [{ leaveKind: null }, { NOT: { leaveKind: ADVANCE_KIND } }], type: "PLANNED" }, data: { type: "EMERGENCY" } });
+  return { planned: planned.count, unplanned: unplanned.count };
 }

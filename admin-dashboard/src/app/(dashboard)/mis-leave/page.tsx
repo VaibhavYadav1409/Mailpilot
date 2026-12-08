@@ -179,13 +179,15 @@ function RulesCard({ noticeDays, canEdit }: { noticeDays: number; canEdit: boole
       <div className="rounded-lg border border-sky-200 dark:border-sky-900 p-4">
         <p className="font-semibold text-sky-800 dark:text-sky-300">Planned leave (OL)</p>
         <p className="text-gray-600 dark:text-gray-400 mt-1">
-          Form filled at least <b>{noticeDays} days</b> before the leave starts — e.g. on the 12th for the 15th. Approved automatically.
+          Leave form filled at least <b>{noticeDays} days</b> before the leave starts — e.g. on the 12th for the 15th. On the Intimation Report: a name in the
+          <b> Advance Leave application received</b> part. <b>No salary cut.</b>
         </p>
       </div>
       <div className="rounded-lg border border-amber-200 dark:border-amber-900 p-4">
         <p className="font-semibold text-amber-800 dark:text-amber-300">Emergency leave (EL)</p>
         <p className="text-gray-600 dark:text-gray-400 mt-1">
-          Form filled later than that, or after the leave was taken. Also approved automatically, but marked as emergency.
+          Leave form filled later than that, or after the leave was taken. On the Intimation Report: leave in the <b>Intimation</b> part, whatever the reason.{' '}
+          <b>1 day salary cut</b> for each day.
         </p>
       </div>
       <div className="rounded-lg border border-gray-200 dark:border-gray-800 p-4 space-y-2">
