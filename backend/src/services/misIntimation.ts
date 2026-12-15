@@ -26,7 +26,7 @@
  */
 import { Prisma } from "../generated/prisma/client";
 import { prisma } from "../lib/db";
-import { invokeLLM, isGroqCoolingDown, VISION_MODEL } from "../lib/llm";
+import { GroqRateLimitError, invokeLLM, VISION_MODEL } from "../lib/llm";
 import { deleteMsiFiles, getMsiFile, makeMsiStorageKey, putMsiFile } from "../lib/msiStorage";
 import { getLeaveSettings, LeaveError, people, type LeaveType } from "./misLeave";
 import { validateFile } from "./msiService";
@@ -92,12 +92,21 @@ export function parseReadReport(answer: string): ReadReport {
   };
 }
 
+/** What HR sees when the photo model itself is out of quota — with the real waiting time when Groq gives one. */
+export function photoLimitMessage(retryAfterMs: number | null): string {
+  const byHand = "or add today's leave by hand below.";
+  if (retryAfterMs == null) return `The AI that reads photos has reached its limit. Please try again in a few minutes, ${byHand}`;
+  const min = Math.max(1, Math.ceil(retryAfterMs / 60_000));
+  const when = min < 60 ? `${min} minute${min === 1 ? "" : "s"}` : `${Math.ceil(min / 60)} hour${min > 60 ? "s" : ""}`;
+  return `The AI that reads photos has reached its limit. Please try again in about ${when}, ${byHand}`;
+}
+
 async function readImage(dataUrl: string): Promise<ReadReport> {
   if (!process.env.GROQ_API_KEY) throw new LeaveError(503, "Reading photos needs the AI key (GROQ_API_KEY) on the server.");
-  if (isGroqCoolingDown()) throw new LeaveError(503, "The AI is busy right now (rate limit). Please try again in a few minutes.");
   try {
     const r = await invokeLLM({
       model: VISION_MODEL,
+      interactive: true, // HR is waiting: mail sorting being out of quota must not block the photo
       responseFormat: { type: "json_object" },
       messages: [{ role: "user", content: [{ type: "text", text: PROMPT }, { type: "image_url", image_url: { url: dataUrl } }] }],
     });
@@ -106,6 +115,7 @@ async function readImage(dataUrl: string): Promise<ReadReport> {
     if (e instanceof LeaveError) throw e;
     const msg = e instanceof Error ? e.message : String(e);
     console.error("[Intimation] reading the photo failed:", msg);
+    if (e instanceof GroqRateLimitError) throw new LeaveError(503, photoLimitMessage(e.retryAfterMs));
     if (/model.*(not found|decommission|does not exist)|404/i.test(msg))
       throw new LeaveError(503, `The AI model for photos (${VISION_MODEL}) isn't available any more — set GROQ_VISION_MODEL on the server to a current vision model.`);
     throw new LeaveError(502, "Couldn't read the photo just now. Please try again.");

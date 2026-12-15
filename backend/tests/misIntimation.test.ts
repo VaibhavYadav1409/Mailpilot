@@ -142,3 +142,13 @@ describe("section rule (8 Dec 2026): Advance = planned, Intimation = unplanned",
     expect(plan.find((r) => r.section === "INTIMATION")!.leave).toEqual([{ type: "EMERGENCY", from: "2026-11-20", to: "2026-11-21", submitted: "2026-11-10" }]);
   });
 });
+
+describe("photo limit message", () => {
+  it("gives the real waiting time", () => {
+    expect(t.photoLimitMessage(40_000)).toContain("in about 1 minute,");
+    expect(t.photoLimitMessage(12 * 60_000)).toContain("in about 12 minutes,");
+    expect(t.photoLimitMessage(60 * 60_000)).toContain("in about 1 hour,");
+    expect(t.photoLimitMessage(61 * 60_000)).toContain("in about 2 hours,");
+    expect(t.photoLimitMessage(null)).toContain("in a few minutes,");
+  });
+});

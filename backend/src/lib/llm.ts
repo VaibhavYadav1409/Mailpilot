@@ -15,6 +15,13 @@ export type InvokeParams = {
   messages: Message[];
   model?: string;
   responseFormat?: { type: "json_object" } | { type: "text" };
+  /**
+   * Someone is waiting on the screen for this one call (e.g. a photo upload):
+   * always ask Groq, even while the breaker is open, and wait through a short
+   * per-minute limit (up to INTERACTIVE_WAIT_MS in total). Never set this for
+   * background work — see the memory notes below.
+   */
+  interactive?: boolean;
 };
 export type InvokeResult = {
   choices: Array<{
@@ -47,23 +54,39 @@ const DEFAULT_MODEL = process.env.GROQ_MODEL || "openai/gpt-oss-120b";
 //     against an already-exhausted quota. Categorization is best-effort — a
 //     skipped email is retried on the next sync once the quota resets, and
 //     promotional routing no longer depends on the LLM at all.
+//
+//     The cooldown is kept PER MODEL: Groq lists its limits per model, and one
+//     shared cooldown meant that mail sorting (gpt-oss) using up its quota
+//     also refused every Intimation Report photo (vision model) without even
+//     asking Groq (15 Dec 2026).
 const MAX_RETRIES = 3; // total attempts = MAX_RETRIES + 1
 const BASE_BACKOFF_MS = 1_000;
 const MAX_BACKOFF_MS = 8_000;
 // Longest we're ever willing to block a single call. Anything beyond this
 // trips the circuit breaker and fails fast instead of sleeping.
 const MAX_WAIT_MS = 10_000;
+// Longest an interactive call waits in total (Groq's per-minute limits clear
+// within a minute; the host drops requests that take much longer than that).
+const INTERACTIVE_WAIT_MS = 45_000;
 // How long to stay "cooling down" when we can't derive a real Retry-After.
 const DEFAULT_COOLDOWN_MS = 60_000;
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
-// Circuit-breaker state, shared across all callers in this process.
-let groqCooldownUntil = 0;
+// Circuit-breaker state per model, shared across all callers in this process.
+const groqCooldownUntil = new Map<string, number>();
 
-/** True while Groq is in a rate-limit cooldown — callers can check this to skip firing AI work entirely. */
-export function isGroqCoolingDown(): boolean {
-  return Date.now() < groqCooldownUntil;
+/** True while this model (default: the mail model) is in a rate-limit cooldown — callers can check this to skip firing AI work entirely. */
+export function isGroqCoolingDown(model: string = DEFAULT_MODEL): boolean {
+  return Date.now() < (groqCooldownUntil.get(model) ?? 0);
+}
+
+/** Groq refused the call because a limit is used up. `retryAfterMs` = when Groq says to come back (null if it didn't say). */
+export class GroqRateLimitError extends Error {
+  constructor(message: string, public readonly retryAfterMs: number | null) {
+    super(message);
+    this.name = "GroqRateLimitError";
+  }
 }
 
 /** Retry-After may be seconds (a number) or an HTTP date; returns ms to wait, or null if unparseable. */
@@ -83,12 +106,12 @@ function backoffMs(attempt: number): number {
 }
 
 export async function invokeLLM(params: InvokeParams): Promise<InvokeResult> {
-  const { messages, model = DEFAULT_MODEL, responseFormat } = params;
+  const { messages, model = DEFAULT_MODEL, responseFormat, interactive = false } = params;
   const apiKey = process.env.GROQ_API_KEY;
   if (!apiKey) throw new Error("GROQ_API_KEY env var is not configured");
 
   // Fail fast (no fetch, no memory held) while the breaker is open.
-  if (isGroqCoolingDown()) {
+  if (!interactive && isGroqCoolingDown(model)) {
     throw new Error("Groq rate-limit cooldown active; skipping call");
   }
 
@@ -96,6 +119,7 @@ export async function invokeLLM(params: InvokeParams): Promise<InvokeResult> {
   if (responseFormat) payload.response_format = responseFormat;
 
   let lastError: unknown;
+  let waitedMs = 0;
 
   for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
     let response: Awaited<ReturnType<typeof fetch>>;
@@ -129,23 +153,27 @@ export async function invokeLLM(params: InvokeParams): Promise<InvokeResult> {
     // for SHORT waits. A long required wait means the quota is exhausted:
     // trip the breaker and fail fast so we don't sleep holding memory.
     if (response.status === 429 || response.status >= 500) {
-      lastError = new Error(`Groq API error: ${response.status} ${response.statusText} – ${body}`);
+      const message = `Groq API error: ${response.status} ${response.statusText} – ${body}`;
       const retryAfterMs = parseRetryAfterMs(response.headers.get("retry-after"));
+      lastError = response.status === 429 ? new GroqRateLimitError(message, retryAfterMs) : new Error(message);
       const waitMs = retryAfterMs ?? backoffMs(attempt);
+      const maxWaitMs = interactive ? INTERACTIVE_WAIT_MS - waitedMs : MAX_WAIT_MS;
 
-      if (waitMs > MAX_WAIT_MS || attempt === MAX_RETRIES) {
+      if (waitMs > maxWaitMs || attempt === MAX_RETRIES) {
         // Open the circuit breaker for the requested cooldown (capped-log
         // friendly) so subsequent calls fail instantly instead of piling up.
         if (response.status === 429) {
-          groqCooldownUntil = Date.now() + (retryAfterMs ?? DEFAULT_COOLDOWN_MS);
+          const cooldownMs = retryAfterMs ?? DEFAULT_COOLDOWN_MS;
+          groqCooldownUntil.set(model, Date.now() + cooldownMs);
           console.warn(
-            `[llm] Groq rate limit exhausted; cooling down for ${Math.round((groqCooldownUntil - Date.now()) / 1000)}s and skipping AI calls until then`,
+            `[llm] Groq rate limit exhausted for ${model}; cooling down for ${Math.round(cooldownMs / 1000)}s and skipping its background calls until then`,
           );
         }
         throw lastError;
       }
 
       console.warn(`[llm] Groq ${response.status} (attempt ${attempt + 1}/${MAX_RETRIES + 1}); retrying in ${waitMs}ms`);
+      waitedMs += waitMs;
       await sleep(waitMs);
       continue;
     }
