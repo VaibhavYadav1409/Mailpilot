@@ -34,6 +34,8 @@ export class LeaveError extends Error {
 }
 
 export type LeaveType = "PLANNED" | "EMERGENCY" | "ABSENT" | "SATURDAY_OFF";
+/** Not leave: HR marked the day as present on the Attendance page. Never shown on Leave Records. */
+export const PRESENT_TYPE = "PRESENT";
 export const LEAVE_TYPES: LeaveType[] = ["PLANNED", "EMERGENCY", "ABSENT", "SATURDAY_OFF"];
 const LEAVE_LABEL: Record<LeaveType, string> = { PLANNED: "Planned leave", EMERGENCY: "Emergency leave", ABSENT: "Absent", SATURDAY_OFF: "Saturday off" };
 export type LeaveStatus = "APPROVED" | "REJECTED";
@@ -400,7 +402,7 @@ export async function deleteLeave(companyId: string, id: string) {
 
 export async function listLeaves(companyId: string, opts: { from?: string; to?: string } = {}) {
   const cal = await getWorkCalendar(companyId);
-  const where: Prisma.MisLeaveWhereInput = { companyId };
+  const where: Prisma.MisLeaveWhereInput = { companyId, type: { not: PRESENT_TYPE } };
   if (opts.from && ISO.test(opts.from)) where.toDate = { gte: dateValue(opts.from) };
   if (opts.to && ISO.test(opts.to)) where.fromDate = { lte: dateValue(opts.to) };
   const [rows, staff, settings] = await Promise.all([
@@ -487,7 +489,13 @@ export interface LeaveDay {
 
 /** Approved leave per "employeeId|date" between two dates (inclusive). */
 export async function leaveMap(companyId: string, from: string, to: string, employeeId?: string): Promise<Map<string, LeaveDay>> {
+  return (await leaveAndPresent(companyId, from, to, employeeId)).leaves;
+}
+
+/** Leave days, plus the days HR marked as present on the Attendance page (they cancel leave from the form / report). */
+export async function leaveAndPresent(companyId: string, from: string, to: string, employeeId?: string): Promise<{ leaves: Map<string, LeaveDay>; present: Set<string> }> {
   const out = new Map<string, LeaveDay>();
+  const present = new Set<string>();
   const rows = await prisma.misLeave
     .findMany({
       where: {
@@ -501,6 +509,12 @@ export async function leaveMap(companyId: string, from: string, to: string, empl
     })
     .catch(() => []);
   for (const r of rows) {
+    if (r.type === PRESENT_TYPE) {
+      const k = `${r.employeeId}|${isoOf(r.fromDate)}`;
+      present.add(k);
+      out.delete(k);
+      continue;
+    }
     const type = (LEAVE_TYPES.includes(r.type as LeaveType) ? r.type : "PLANNED") as LeaveType;
     const lf = isoOf(r.fromDate);
     const lt = isoOf(r.toDate);
@@ -515,11 +529,15 @@ export async function leaveMap(companyId: string, from: string, to: string, empl
       // An emergency leave over a planned one (or the other way round): the first record wins —
       // except that what HR set in MailPilot beats the leave form and the Intimation Report.
       const k = `${r.employeeId}|${d}`;
+      if (present.has(k)) {
+        if (!byHr) continue;
+        present.delete(k); // leave added by HR after "present": the later choice counts
+      }
       const had = out.get(k);
       if (!had || (byHr && !had.byHr)) out.set(k, { leaveId: r.id, type, code: LEAVE_CODE[type], reason, byHr });
     }
   }
-  return out;
+  return { leaves: out, present };
 }
 
 /** The Apps Script that connects the Google leave form to MailPilot. */
@@ -604,12 +622,18 @@ export const ATTENDANCE_NOTE = "Set on the Attendance page";
  * Saved as a one-day leave record (source MANUAL), which wins over the form
  * and the report for that day — so the MIS Circle Report shows it too.
  */
-export async function setAttendanceDay(companyId: string, actorId: string, employeeId: string, date: string, decision: "PLANNED" | "EMERGENCY" | "ABSENT" | "CLEAR") {
+export async function setAttendanceDay(companyId: string, actorId: string, employeeId: string, date: string, decision: "PRESENT" | "PLANNED" | "EMERGENCY" | "ABSENT" | "CLEAR") {
   if (!ISO.test(date) || Number.isNaN(Date.parse(date))) throw new LeaveError(400, "Invalid date.");
   const e = await checkPerson(companyId, employeeId);
   if (!e) throw new LeaveError(400, "Choose the person.");
   await prisma.misLeave.deleteMany({ where: { companyId, employeeId, source: "MANUAL", note: ATTENDANCE_NOTE, fromDate: dateValue(date), toDate: dateValue(date) } });
   if (decision === "CLEAR") return null;
+  if (decision === "PRESENT") {
+    await prisma.misLeave.create({
+      data: { companyId, employeeId, personName: `${e.firstName} ${e.lastName}`.trim(), fromDate: dateValue(date), toDate: dateValue(date), type: PRESENT_TYPE, status: "APPROVED", reason: "Present — set by HR", source: "MANUAL", editedInApp: true, note: ATTENDANCE_NOTE, updatedById: actorId },
+    });
+    return null;
+  }
   const reason = decision === "PLANNED" ? "Planned leave — set by HR (no salary cut)" : decision === "EMERGENCY" ? "Unplanned leave — set by HR (salary cut)" : "Absent — set by HR (salary cut)";
   return createLeave(companyId, actorId, { employeeId, from: date, to: date, type: decision, reason, note: ATTENDANCE_NOTE });
 }

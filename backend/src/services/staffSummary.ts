@@ -23,7 +23,7 @@ export async function getStaffSummary(
   return (await staffSummaryData(companyId, month, now)).summary;
 }
 
-async function staffSummaryData(
+export async function staffSummaryData(
   companyId: string,
   month?: string,
   now = new Date(),
@@ -184,7 +184,7 @@ export async function staffSummaryXlsx(
   };
 }
 
-function summaryBook(s: ReturnType<typeof combine>): XlsxBook {
+export function summaryBook(s: ReturnType<typeof combine>): XlsxBook {
   const n = (v: number | null | undefined) =>
     v === null || v === undefined ? "" : v;
   return {

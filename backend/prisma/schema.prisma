@@ -769,6 +769,42 @@ model MisLabState {
   @@unique([companyId, key])
 }
 
+// Salary page (Dec 2026). A person on the salary list: a MailPilot employee
+// (employeeId) or someone outside MailPilot (name only).
+model SalaryPerson {
+  id         String   @id @default(uuid())
+  companyId  String
+  employeeId String?
+  name       String
+  hidden     Boolean  @default(false) // not on the salary list (e.g. directors, people who left)
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  @@unique([companyId, employeeId])
+}
+
+// One person's month. null = worked out automatically / not set. salary and nps
+// carry forward to later months until changed; everything else is that month only.
+model SalaryEntry {
+  id          String   @id @default(uuid())
+  companyId   String
+  personId    String
+  month       String   // YYYY-MM
+  salary      Float?   // monthly salary
+  nps         Float?
+  paidLeave   Float?   // leave / absent days that are paid (null = planned leave)
+  otherDays   Float?   // extra days to cut (e.g. held from last month)
+  daysCut     Float?   // HR's final number of days (null = automatic)
+  advance     Float?
+  note        String?  @db.Text
+  updatedById String?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@unique([companyId, personId, month])
+  @@index([companyId, month])
+}
+
 model MisEmailLog {
   id         String   @id @default(uuid())
   companyId  String
@@ -800,7 +836,7 @@ model MisLeave {
   email       String?
   fromDate    DateTime  @db.Date
   toDate      DateTime  @db.Date
-  type        String    @default("PLANNED") // PLANNED | EMERGENCY
+  type        String    @default("PLANNED") // PLANNED | EMERGENCY | ABSENT | SATURDAY_OFF | PRESENT (HR: was present, Attendance page)
   status      String    @default("APPROVED") // APPROVED | REJECTED
   leaveKind   String?   // the form's own leave type (sick, casual…)
   reason      String?   @db.Text

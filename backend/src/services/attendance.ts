@@ -25,7 +25,7 @@ import {
   type PlannedRow,
   type RowKind,
 } from "./misIntimation";
-import { leaveMap, type LeaveDay } from "./misLeave";
+import { leaveAndPresent, type LeaveDay } from "./misLeave";
 import { businessDateString } from "./msiService";
 import {
   forPerson,
@@ -135,9 +135,12 @@ export function attendanceFor(o: {
   off: { code: string; name: string } | null;
   leave: LeaveDay | undefined;
   mentions: ReportMention[] | null;
+  /** HR marked this day as present. */
+  hrPresent?: boolean;
 }): AttCell {
   if (o.date > o.today) return { code: null, note: null };
   if (o.off) return { code: "OFF", note: o.off.name };
+  if (o.hrPresent) return { code: "P", note: "Present — set by HR" };
   // HR's own decision (Attendance page / Leave Records) beats everything on the report.
   if (o.leave?.byHr) return { code: o.leave.code, note: o.leave.reason };
   const named = o.mentions ?? [];
@@ -337,7 +340,7 @@ export async function getAttendanceMonth(
     byDate.set(date, list);
   }
 
-  const leaves = await leaveMap(companyId, dates[0], dates[dates.length - 1]);
+  const { leaves, present } = await leaveAndPresent(companyId, dates[0], dates[dates.length - 1]);
 
   const rows = employees.map((e) => {
     const pcal = forPerson(cal, e);
@@ -351,6 +354,7 @@ export async function getAttendanceMonth(
         today,
         off: offDay(date, pcal),
         leave: leaves.get(`${e.id}|${date}`),
+        hrPresent: present.has(`${e.id}|${date}`),
         mentions,
       });
     }
@@ -408,7 +412,7 @@ export async function getAttendanceMonth(
       "Late, half day and work from home count as present (shown with a note).",
       "Absent, planned leave (OL) and emergency leave (EL) are not present. Leave from the leave form or added in MailPilot also counts.",
       "Salary: absent = 1 day cut; unplanned (emergency) leave = 1 day cut, whatever the reason on the report; planned leave = no cut.",
-      "Click a day to set it yourself: planned leave (no cut), unplanned leave (cut) or absent (cut). Your choice beats the report and shows on the MIS Circle Report too.",
+      "Click a day to set it yourself: present, planned leave (no cut), unplanned leave (cut) or absent (cut). Your choice beats the report and shows on the MIS Circle Report too.",
       "Sundays, the 2nd Saturday, holidays and Saturday off are off days — not counted.",
       'A working day with no report uploaded shows "NR" and is not counted — upload that day\'s report to fill it in.',
       "Attendance is separate from MIS: it does not change MIS circles or salary.",

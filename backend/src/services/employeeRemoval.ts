@@ -83,6 +83,8 @@ export async function removeEmployee(
       await tx.misEmailLog.deleteMany({ where: { employeeId: e.id } });
       await tx.misLeave.deleteMany({ where: { employeeId: e.id } });
       await tx.misWeeklyReport.deleteMany({ where: { employeeId: e.id } });
+      // Past salaries are kept under the person's name, off the current list.
+      await tx.salaryPerson.updateMany({ where: { employeeId: e.id }, data: { employeeId: null, name, hidden: true } });
       // Keep the history, unlinked
       await tx.auditLog.updateMany({ where: { employeeId: e.id }, data: { employeeId: null } });
       await tx.department.updateMany({ where: { managerId: e.id }, data: { managerId: null } });

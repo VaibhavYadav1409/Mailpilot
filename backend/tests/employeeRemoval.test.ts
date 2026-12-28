@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const calls: string[] = [];
 const op = (name: string) => vi.fn(async () => (calls.push(name), { count: 1 }));
 const tx: any = {};
-for (const m of ["attachment", "emailCategory", "reply", "aIAction", "email", "gmailAccount", "session", "dailyAnalytics", "msiDailyReport", "misCheckEvent", "misDailyCheck", "misSource", "misCircleMark", "misEmailLog", "misLeave", "misWeeklyReport", "auditLog", "department", "employee"]) {
+for (const m of ["attachment", "emailCategory", "reply", "aIAction", "email", "gmailAccount", "session", "dailyAnalytics", "msiDailyReport", "misCheckEvent", "misDailyCheck", "misSource", "misCircleMark", "misEmailLog", "misLeave", "misWeeklyReport", "salaryPerson", "auditLog", "department", "employee"]) {
   tx[m] = { deleteMany: op(`${m}.deleteMany`), updateMany: op(`${m}.updateMany`), delete: op(`${m}.delete`), create: op(`${m}.create`) };
 }
 const target = { id: "e9", firstName: "Raghav", lastName: "", email: "raghav", role: "EMPLOYEE", gmailAccounts: [{ id: "g1" }] };

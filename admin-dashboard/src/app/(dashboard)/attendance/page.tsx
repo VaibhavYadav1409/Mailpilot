@@ -71,10 +71,10 @@ export default function AttendancePage() {
   const [pick, setPick] = useState<{ employeeId: string; name: string; date: string; code: Code | null; note: string | null } | null>(null);
   const qc = useQueryClient();
   const setDay = useMutation({
-    mutationFn: async (decision: 'PLANNED' | 'EMERGENCY' | 'ABSENT' | 'CLEAR') => api.post('/mis/attendance/day', { employeeId: pick!.employeeId, date: pick!.date, decision }),
+    mutationFn: async (decision: 'PRESENT' | 'PLANNED' | 'EMERGENCY' | 'ABSENT' | 'CLEAR') => api.post('/mis/attendance/day', { employeeId: pick!.employeeId, date: pick!.date, decision }),
     onSuccess: () => {
       setPick(null);
-      for (const k of ['attendance', 'staff-summary', 'mis-circle', 'mis-leaves']) qc.invalidateQueries({ queryKey: [k] });
+      for (const k of ['attendance', 'salary', 'staff-summary', 'mis-circle', 'mis-leaves']) qc.invalidateQueries({ queryKey: [k] });
     },
   });
   const q = useQuery({ queryKey: ['attendance', month], queryFn: async () => (await api.get<Data>('/mis/attendance', { params: { month } })).data });
@@ -237,6 +237,7 @@ export default function AttendancePage() {
                 <div className="grid gap-2">
                   {(
                     [
+                      ['PRESENT', 'Present', 'No salary cut', 'bg-emerald-500'],
                       ['PLANNED', 'Planned leave', 'No salary cut', 'bg-blue-500'],
                       ['EMERGENCY', 'Unplanned leave', '1 day salary cut', 'bg-purple-500'],
                       ['ABSENT', 'Absent', '1 day salary cut', 'bg-red-600'],

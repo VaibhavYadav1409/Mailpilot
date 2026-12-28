@@ -348,7 +348,7 @@ export async function uploadIntimationReport(
   // Start clean for this date (uploading the same day again replaces it).
   await removeReportLeaves(companyId, reportDate);
   const existing = await prisma.misLeave.findMany({
-    where: { companyId, status: "APPROVED", employeeId: { not: null } },
+    where: { companyId, status: "APPROVED", employeeId: { not: null }, type: { not: "PRESENT" } },
     select: { employeeId: true, fromDate: true, toDate: true, source: true, leaveKind: true },
   });
   // An advance application is only "already recorded" by a form/manual leave or another advance row —

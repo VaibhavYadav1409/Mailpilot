@@ -19,6 +19,7 @@ import { StuckError, dismissStuckTask, listStuck, runStuckTasks, updateStuckSett
 import { getMisHealth, recheckDays } from "../services/misHealth";
 import { AttendanceError, attendanceXlsx, getAttendanceMonth } from "../services/attendance";
 import { getStaffSummary, staffSummaryXlsx } from "../services/staffSummary";
+import { SalaryError, addSalaryPerson, applySalaryImport, getSalaryMonth, previewSalaryFile, salaryXlsx, saveSalaryEntry, setSalaryHidden } from "../services/salary";
 import { prisma } from "../lib/db";
 import { getMisDaysForEmployee } from "../services/msiService";
 import { CircleError, circleWorkbook, getCircleMonth, setCircleMark } from "../services/misCircle";
@@ -112,7 +113,7 @@ export const misRouter = Router();
 const OAUTH_STATE_SECRET = process.env.OAUTH_STATE_SECRET as string;
 
 function handle(res: Response, e: unknown) {
-  if (e instanceof MisError || e instanceof MisGraphError || e instanceof CircleError || e instanceof HolidayError || e instanceof MisEmailError || e instanceof LeaveError || e instanceof WeeklyError || e instanceof StuckError || e instanceof AttendanceError)
+  if (e instanceof MisError || e instanceof MisGraphError || e instanceof CircleError || e instanceof HolidayError || e instanceof MisEmailError || e instanceof LeaveError || e instanceof WeeklyError || e instanceof StuckError || e instanceof AttendanceError || e instanceof SalaryError)
     return res.status(e.status).json({ error: e.message });
   console.error("[MIS] request failed:", e);
   return res.status(500).json({ error: "Something went wrong. Please try again." });
@@ -936,7 +937,7 @@ misRouter.get("/attendance", requireAuth, requireMinRole("ADMIN"), async (req, r
 /** HR sets one day for one person: planned leave (no cut), unplanned leave / absent (cut), or CLEAR. */
 misRouter.post("/attendance/day", requireAuth, requireMinRole("ADMIN"), async (req, res) => {
   const body = z
-    .object({ employeeId: z.string().uuid(), date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/), decision: z.enum(["PLANNED", "EMERGENCY", "ABSENT", "CLEAR"]) })
+    .object({ employeeId: z.string().uuid(), date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/), decision: z.enum(["PRESENT", "PLANNED", "EMERGENCY", "ABSENT", "CLEAR"]) })
     .safeParse(req.body);
   if (!body.success) return res.status(400).json({ error: "Choose a person, a day and what to set." });
   try {
@@ -977,6 +978,119 @@ misRouter.get("/staff-summary", requireAuth, requireMinRole("ADMIN"), async (req
 misRouter.get("/staff-summary/export", requireAuth, requireMinRole("ADMIN"), async (req, res) => {
   try {
     const { name, file } = await staffSummaryXlsx(req.user!.companyId, typeof req.query.month === "string" ? req.query.month : undefined);
+    res.setHeader("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
+    res.setHeader("Content-Length", String(file.length));
+    res.setHeader("Content-Disposition", `attachment; filename="${name}"; filename*=UTF-8''${encodeURIComponent(name)}`);
+    res.setHeader("Access-Control-Expose-Headers", "Content-Disposition");
+    res.setHeader("Cache-Control", "private, no-store");
+    return res.end(file);
+  } catch (e) {
+    return handle(res, e);
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Salary — monthly salary after attendance + MIS days cut
+// ---------------------------------------------------------------------------
+
+const salaryMonth = z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/);
+const money = z.number().finite().min(0).max(100_000_000);
+const dayCount = z.number().finite().min(0).max(31);
+const salaryKey = { personId: z.string().uuid().nullish(), employeeId: z.string().uuid().nullish() };
+
+misRouter.get("/salary", requireAuth, requireMinRole("ADMIN"), async (req, res) => {
+  try {
+    res.setHeader("Cache-Control", "private, no-store");
+    return res.json(await getSalaryMonth(req.user!.companyId, typeof req.query.month === "string" ? req.query.month : undefined));
+  } catch (e) {
+    return handle(res, e);
+  }
+});
+
+/** One person's month: only the fields sent change; null = back to automatic / empty. */
+misRouter.put("/salary/entry", requireAuth, requireMinRole("ADMIN"), async (req, res) => {
+  const body = z
+    .object({
+      month: salaryMonth,
+      ...salaryKey,
+      patch: z
+        .object({
+          salary: money.nullable(),
+          nps: money.nullable(),
+          advance: money.nullable(),
+          paidLeave: dayCount.nullable(),
+          otherDays: dayCount.nullable(),
+          daysCut: dayCount.nullable(),
+          note: z.string().max(500).nullable(),
+        })
+        .partial()
+        .strict()
+        .refine((p) => Object.keys(p).length > 0),
+    })
+    .safeParse(req.body);
+  if (!body.success) return res.status(400).json({ error: "Type a number (days: 0 to 31)." });
+  try {
+    await saveSalaryEntry(req.user!.companyId, req.user!.employeeId, body.data.month, body.data, body.data.patch);
+    return res.json({ success: true });
+  } catch (e) {
+    return handle(res, e);
+  }
+});
+
+misRouter.post("/salary/person", requireAuth, requireMinRole("ADMIN"), async (req, res) => {
+  const body = z.object({ name: z.string().min(1).max(120) }).safeParse(req.body);
+  if (!body.success) return res.status(400).json({ error: "Type the person's name." });
+  try {
+    await addSalaryPerson(req.user!.companyId, body.data.name);
+    return res.json({ success: true });
+  } catch (e) {
+    return handle(res, e);
+  }
+});
+
+/** Take someone off the salary list, or put them back. Nothing is deleted. */
+misRouter.put("/salary/hidden", requireAuth, requireMinRole("ADMIN"), async (req, res) => {
+  const body = z.object({ ...salaryKey, hidden: z.boolean() }).safeParse(req.body);
+  if (!body.success) return res.status(400).json({ error: "Choose the person." });
+  try {
+    await setSalaryHidden(req.user!.companyId, body.data, body.data.hidden);
+    return res.json({ success: true });
+  } catch (e) {
+    return handle(res, e);
+  }
+});
+
+misRouter.post("/salary/import/preview", requireAuth, requireMinRole("ADMIN"), async (req, res) => {
+  const body = z.object({ month: salaryMonth, file: masterBody.shape.file }).safeParse(req.body);
+  if (!body.success || !/\.xlsx$/i.test(body.data.file.fileName)) return res.status(400).json({ error: "Choose the salary Excel file (.xlsx)." });
+  try {
+    return res.json(await previewSalaryFile(req.user!.companyId, body.data.month, Buffer.from(body.data.file.dataBase64.replace(/^data:[^,]*,/, ""), "base64")));
+  } catch (e) {
+    return handle(res, e);
+  }
+});
+
+misRouter.post("/salary/import/apply", requireAuth, requireMinRole("ADMIN"), async (req, res) => {
+  const body = z
+    .object({
+      month: salaryMonth,
+      rows: z
+        .array(z.object({ name: z.string().min(1).max(120), employeeId: z.string().uuid().nullable(), salary: money, nps: money.nullable(), otherDays: dayCount.nullable() }))
+        .min(1)
+        .max(500),
+    })
+    .safeParse(req.body);
+  if (!body.success) return res.status(400).json({ error: "Choose at least one person to save." });
+  try {
+    return res.json(await applySalaryImport(req.user!.companyId, req.user!.employeeId, body.data.month, body.data.rows));
+  } catch (e) {
+    return handle(res, e);
+  }
+});
+
+misRouter.get("/salary/export", requireAuth, requireMinRole("ADMIN"), async (req, res) => {
+  try {
+    const { name, file } = await salaryXlsx(req.user!.companyId, typeof req.query.month === "string" ? req.query.month : undefined);
     res.setHeader("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
     res.setHeader("Content-Length", String(file.length));
     res.setHeader("Content-Disposition", `attachment; filename="${name}"; filename*=UTF-8''${encodeURIComponent(name)}`);
