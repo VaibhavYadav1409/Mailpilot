@@ -36,6 +36,8 @@ export class LeaveError extends Error {
 export type LeaveType = "PLANNED" | "EMERGENCY" | "ABSENT" | "SATURDAY_OFF";
 /** Not leave: HR marked the day as present on the Attendance page. Never shown on Leave Records. */
 export const PRESENT_TYPE = "PRESENT";
+/** leaveKind of a day HR marked as paid leave. */
+export const PAID_KIND = "PAID";
 export const LEAVE_TYPES: LeaveType[] = ["PLANNED", "EMERGENCY", "ABSENT", "SATURDAY_OFF"];
 const LEAVE_LABEL: Record<LeaveType, string> = { PLANNED: "Planned leave", EMERGENCY: "Emergency leave", ABSENT: "Absent", SATURDAY_OFF: "Saturday off" };
 export type LeaveStatus = "APPROVED" | "REJECTED";
@@ -229,16 +231,46 @@ export async function people(companyId: string) {
   }));
 }
 
-/** The MailPilot person a form response is about: by email first, then by name. */
+/** Id prefix for people on the payroll who have no MailPilot login. */
+export const OUTSIDE = "person:";
+export const isOutside = (id: string | null | undefined) => !!id && id.startsWith(OUTSIDE);
+
+/**
+ * Everyone a name on a report / form can mean: MailPilot staff, their other
+ * names ("also written as" on the Payroll page) and payroll people without a
+ * login (id "person:…") — so their leave is never put on someone with a similar name.
+ */
+export async function namePool(companyId: string) {
+  const { matchPersonByName } = await import("./misEmail");
+  const staff = await people(companyId);
+  const extra = (await prisma.salaryPerson?.findMany({ where: { companyId }, select: { id: true, employeeId: true, name: true, aliases: true } }).catch(() => [])) ?? [];
+  const pool = staff.map((p) => ({ employeeId: p.employeeId, name: p.name, email: p.email }));
+  const known = new Set(staff.map((p) => p.employeeId));
+  for (const x of extra) {
+    if (x.employeeId && !known.has(x.employeeId)) continue; // left the company
+    const id = x.employeeId ?? `${OUTSIDE}${x.id}`;
+    const names = (x.aliases ?? "").split(",").map((s) => s.trim()).filter(Boolean);
+    if (!x.employeeId) {
+      const base = x.name.replace(/\s*\(.*$/, "").trim();
+      // "Name (night shift)" is a second pay line of someone already here: the report means their main one.
+      if (!(x.name.includes("(") && matchPersonByName(pool, base))) names.unshift(base);
+    }
+    for (const n of names) pool.push({ employeeId: id, name: n, email: "" });
+  }
+  return pool;
+}
+
+/** The person a form response is about: by email first, then by name (may be an outside person). */
 async function matcher(companyId: string) {
   const staff = await people(companyId);
+  const pool = await namePool(companyId);
   const { matchPersonByName } = await import("./misEmail");
   return (email: string | null, name: string) => {
     if (email) {
       const byMail = staff.filter((p) => p.addresses.includes(email));
       if (byMail.length === 1) return byMail[0].employeeId;
     }
-    return name ? matchPersonByName(staff, name)?.employeeId ?? null : null;
+    return name ? matchPersonByName(pool, name)?.employeeId ?? null : null;
   };
 }
 
@@ -270,8 +302,10 @@ export async function receiveFormRows(token: string, rows: Record<string, unknow
       summary.errors.push(p.error);
       continue;
     }
-    const employeeId = match(p.email, p.personName);
-    if (!employeeId) summary.unmatched.push(p.personName);
+    const hit = match(p.email, p.personName);
+    const outside = isOutside(hit); // on the payroll, but no login: never someone else's leave
+    const employeeId = outside ? null : hit;
+    if (!hit) summary.unmatched.push(p.personName);
     const type = classifyLeave(p.submittedAt ? istDate(p.submittedAt) : null, p.from, settings.noticeDays);
     const data = {
       personName: p.personName.slice(0, 200),
@@ -301,10 +335,10 @@ export async function receiveFormRows(token: string, rows: Record<string, unknow
         existing.status === data.status &&
         existing.reason === data.reason &&
         existing.leaveKind === data.leaveKind &&
-        (existing.employeeId ?? null) === (employeeId ?? existing.employeeId ?? null);
+        (existing.employeeId ?? null) === (outside ? null : employeeId ?? existing.employeeId ?? null);
       if (same) summary.unchanged++;
       else {
-        await prisma.misLeave.update({ where: { id: existing.id }, data: { ...data, employeeId: employeeId ?? existing.employeeId } });
+        await prisma.misLeave.update({ where: { id: existing.id }, data: { ...data, employeeId: outside ? null : employeeId ?? existing.employeeId } });
         summary.updated++;
       }
     }
@@ -485,6 +519,10 @@ export interface LeaveDay {
   reason: string;
   /** Added or changed by HR in MailPilot (Leave Records or the Attendance page) — beats the form and the report. */
   byHr?: boolean;
+  /** Where the record came from: FORM | REPORT | MANUAL. */
+  source?: string;
+  /** HR marked the day as paid leave (Attendance / Payroll page). */
+  paid?: boolean;
 }
 
 /** Approved leave per "employeeId|date" between two dates (inclusive). */
@@ -524,7 +562,7 @@ export async function leaveAndPresent(companyId: string, from: string, to: strin
         ? " — added in MailPilot"
         : "";
     const reason = `${LEAVE_LABEL[type]} ${lf === lt ? shortDate(lf) : `${shortDate(lf)} – ${shortDate(lt)}`}${asked}${r.reason ? `: ${r.reason.slice(0, 120)}` : ""}.`;
-    const byHr = r.source === "MANUAL";
+    const byHr = r.source === "MANUAL" || (r.source === "REPORT" && r.editedInApp);
     for (const d of expandDates(lf < from ? from : lf, lt > to ? to : lt)) {
       // An emergency leave over a planned one (or the other way round): the first record wins —
       // except that what HR set in MailPilot beats the leave form and the Intimation Report.
@@ -534,7 +572,7 @@ export async function leaveAndPresent(companyId: string, from: string, to: strin
         present.delete(k); // leave added by HR after "present": the later choice counts
       }
       const had = out.get(k);
-      if (!had || (byHr && !had.byHr)) out.set(k, { leaveId: r.id, type, code: LEAVE_CODE[type], reason, byHr });
+      if (!had || (byHr && !had.byHr)) out.set(k, { leaveId: r.id, type, code: LEAVE_CODE[type], reason, byHr, source: r.source, paid: r.leaveKind === PAID_KIND });
     }
   }
   return { leaves: out, present };
@@ -615,8 +653,8 @@ export const ATTENDANCE_NOTE = "Set on the Attendance page";
 
 /**
  * HR's decision for one person on one day (Attendance page):
- *   PLANNED   planned leave — no salary cut
- *   EMERGENCY unplanned leave — 1 day's salary cut
+ *   PLANNED   paid leave — no salary cut
+ *   EMERGENCY leave — 1 day's salary cut
  *   ABSENT    absent — 1 day's salary cut
  *   CLEAR     remove HR's decision (back to the report / leave form)
  * Saved as a one-day leave record (source MANUAL), which wins over the form
@@ -634,6 +672,8 @@ export async function setAttendanceDay(companyId: string, actorId: string, emplo
     });
     return null;
   }
-  const reason = decision === "PLANNED" ? "Planned leave — set by HR (no salary cut)" : decision === "EMERGENCY" ? "Unplanned leave — set by HR (salary cut)" : "Absent — set by HR (salary cut)";
-  return createLeave(companyId, actorId, { employeeId, from: date, to: date, type: decision, reason, note: ATTENDANCE_NOTE });
+  const reason = decision === "PLANNED" ? "Paid leave — set by HR (no salary cut)" : decision === "EMERGENCY" ? "Leave — set by HR (salary cut)" : "Absent — set by HR (salary cut)";
+  const made = await createLeave(companyId, actorId, { employeeId, from: date, to: date, type: decision, reason, note: ATTENDANCE_NOTE });
+  if (decision === "PLANNED") await prisma.misLeave.update({ where: { id: made.id }, data: { leaveKind: PAID_KIND } });
+  return made;
 }

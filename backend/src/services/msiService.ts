@@ -568,9 +568,11 @@ export async function excusedOn(companyId: string, date: string): Promise<Map<st
   // Weekly reporters send one report a week instead of a daily one.
   const weekly = await prisma.employee.findMany({ where: { companyId, misWeeklySince: { not: null, lte: dateColumnValue(date) } }, select: { id: true } }).catch(() => []);
   for (const w of weekly) out.set(w.id, { code: "WK", reason: "Weekly reporter — sends one report a week (MIS Circle Report → Weekly reports), no daily report needed." });
+  const exempt = await prisma.employee.findMany({ where: { companyId, misExempt: true }, select: { id: true } }).catch(() => []);
   for (const [k, l] of leaves) out.set(k.split("|")[0], { code: l.code, reason: l.reason });
   // An HR mark on the Circle Report wins over the leave record.
   for (const m of marks) out.set(m.employeeId, { code: m.code, reason: m.note ? `Marked ${m.code} by HR: ${m.note}` : `Marked ${m.code} by HR.` });
+  for (const x of exempt) out.set(x.id, { code: "ON", reason: "Taken off MIS — no MIS needed." });
   return out;
 }
 

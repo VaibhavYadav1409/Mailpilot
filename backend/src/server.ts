@@ -119,9 +119,9 @@ void ensureSchema().finally(() => httpServer.listen(port, () => {
       `initialDays=${process.env.SYNC_INITIAL_DAYS ?? 7}`,
   );
   startScheduler();
-  // Leave from earlier Intimation Report uploads: Advance section = planned, Intimation = unplanned (8 Dec 2026).
+  // Leave from earlier Intimation Report uploads, worked out again once with the 29 Dec 2026 rules.
   void import("./services/misIntimation")
-    .then((m) => m.applySectionRuleToReportLeaves())
-    .then((r) => (r.planned || r.unplanned) && console.log(`[boot] report leave re-sorted: ${r.planned} → planned, ${r.unplanned} → unplanned`))
-    .catch((e) => console.error("[boot] report leave re-sort failed:", e instanceof Error ? e.message : e));
+    .then((m) => m.rebuildReportLeaves())
+    .then((n) => n && console.log(`[boot] leave from Intimation Reports worked out again (${n} company)`))
+    .catch((e) => console.error("[boot] report leave rebuild failed:", e instanceof Error ? e.message : e));
 }));

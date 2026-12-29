@@ -109,7 +109,7 @@ describe("your three reports (23, 24, 26 Oct)", () => {
   it("late intimations are recorded only; repeats say 'already recorded'", () => {
     expect(results["2026-10-23"].map((r) => r.result)).toEqual(["Planned leave Sat 24 Oct – Mon 26 Oct", "Planned leave Mon 26 Oct – Tue 27 Oct", "Late — recorded (MIS still needed)"]);
     expect(results["2026-10-24"].find((r) => r.name === "Mr. Gurmeet Singh" && r.section === "INTIMATION")!.result).toBe("Leave Sat 24 Oct – Mon 26 Oct — already recorded");
-    expect(results["2026-10-26"].map((r) => r.result)).toEqual(["Leave Tue 27 Oct — already recorded", "Leave Sat 24 Oct – Mon 26 Oct — already recorded", "Absent Mon 26 Oct (no intimation)"]);
+    expect(results["2026-10-26"].map((r) => r.result)).toEqual(["Leave Tue 27 Oct — already recorded", "Leave Mon 26 Oct — already recorded", "Absent Mon 26 Oct (no intimation)"]);
   });
   it("order doesn't matter: a later report first, then the advance application → still Planned", () => {
     const { recorded } = run([["2026-10-24", r24], ["2026-10-23", r23]]);
@@ -150,5 +150,37 @@ describe("photo limit message", () => {
     expect(t.photoLimitMessage(60 * 60_000)).toContain("in about 1 hour,");
     expect(t.photoLimitMessage(61 * 60_000)).toContain("in about 2 hours,");
     expect(t.photoLimitMessage(null)).toContain("in a few minutes,");
+  });
+});
+
+describe("rules of 29 Dec 2026", () => {
+  it("dates before the report are when the form was filled, not leave", () => {
+    expect(t.intimationDays("Leave application form filled on 24.12.2026 15:02 pm", "2026-12-25")).toEqual([{ from: "2026-12-25", to: "2026-12-25" }]);
+    expect(t.intimationDays("Leave filled 24.12.2026 for 25.12.2026, 26.12.2026", "2026-12-25")).toEqual([{ from: "2026-12-25", to: "2026-12-26" }]);
+    expect(t.intimationDays("Intimation of leave", "2026-12-25")).toEqual([{ from: "2026-12-25", to: "2026-12-25" }]);
+  });
+  it("typing slips and other wording", () => {
+    expect(t.kindOf("No Intimaition No")).toBe("ABSENT");
+    expect(t.kindOf("Intimation received on whatsapp for 2nd Half Yes")).toBe("HALF_DAY");
+    expect(t.kindOf("Saturday Play Off Yes")).toBe("SATURDAY_OFF");
+    expect(t.kindOf("On Duty Exam Informed")).toBe("ON_DUTY");
+    expect(t.kindOf("Intimation of Leave/Half Day/Absent/WFH/Saturday Off")).toBe("OTHER"); // the heading itself
+  });
+  it("stored reports are worked out again: right day, right person, advance wins", () => {
+    const row = (section: "ADVANCE" | "INTIMATION", name: string, raw: Record<string, string>) => ({ section, name, raw, reason: "", replacement: "" }) as never;
+    const m = (n: string) => (/asha/i.test(n) ? { employeeId: "a", name: "Asha" } : /outside/i.test(n) ? { employeeId: "person:1", name: "Outside" } : null);
+    const made = t.leavesFromReports(
+      [
+        { reportDate: "2026-12-11", rows: [row("INTIMATION", "Asha", { type: "Intimation of leave", status: "form filled on 01.12.2026" }), row("INTIMATION", "Outside", { type: "Leave" })] },
+        { reportDate: "2026-12-09", rows: [row("ADVANCE", "Asha", { leaveDates: "14.12.2026" })] },
+        { reportDate: "2026-12-14", rows: [row("INTIMATION", "Asha", { type: "Intimation of leave" })] },
+      ],
+      m,
+      [],
+    );
+    expect(made.map((l) => [l.employeeId, l.type, l.from, l.to, l.reports])).toEqual([
+      ["a", "PLANNED", "2026-12-14", "2026-12-14", ["2026-12-09", "2026-12-14"]],
+      ["a", "EMERGENCY", "2026-12-11", "2026-12-11", ["2026-12-11"]],
+    ]);
   });
 });

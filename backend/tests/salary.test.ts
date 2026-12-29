@@ -3,11 +3,15 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 const db = vi.hoisted(() => ({
   people: [] as any[],
   entries: [] as any[],
+  advances: [] as any[],
+  offMis: [] as any[],
 }));
 vi.mock("../src/lib/db", () => ({
   prisma: {
     salaryPerson: { findMany: vi.fn(async () => db.people) },
     salaryEntry: { findMany: vi.fn(async (q: any) => db.entries.filter((e) => e.month <= q.where.month.lte).sort((a, b) => a.month.localeCompare(b.month))) },
+    salaryAdvance: { findMany: vi.fn(async () => db.advances) },
+    employee: { findMany: vi.fn(async () => db.offMis) },
     misLeave: { findMany: vi.fn(async () => leaveRows) },
   },
 }));
@@ -16,17 +20,27 @@ vi.mock("../src/sockets", () => ({ emitToCompany: vi.fn() }));
 vi.mock("../src/services/staffSummary", () => ({
   summaryBook: vi.fn(),
   staffSummaryData: vi.fn(async () => ({
-    att: { days: [{ date: "2026-12-01" }], rows: [{ employeeId: "a", cells: { "2026-12-01": { code: "EL", note: "x" } }, summary: { toCheck: 1 } }] },
+    att: {
+      days: [{ date: "2026-12-01" }],
+      openHolidays: [],
+      unmatched: [],
+      rows: [
+        { employeeId: "a", name: "Asha Test", weeklyOffCut: ["2026-12-06"], cells: { "2026-12-01": { code: "EL", note: "x" } }, summary: { toCheck: 1, plannedLeave: 2, unplannedLeave: 1, absent: 1, halfDay: 0, present: 18 } },
+        { employeeId: "b", name: "Boss Test", weeklyOffCut: [], cells: {}, summary: { plannedLeave: 0, unplannedLeave: 0, absent: 0, halfDay: 0, present: 22 } },
+      ],
+      outside: [{ employeeId: "person:p3", name: "Outside Person", weeklyOffCut: [], cells: {}, summary: { plannedLeave: 0, unplannedLeave: 0, absent: 2, halfDay: 0, present: 20 } }],
+    },
     mis: { today: "2026-12-28", rows: [{ employeeId: "a", cells: { "2026-12-01": { code: "EL" } } }] },
     summary: {
       month: "2026-12",
       title: "December 2026",
       today: "2026-12-28",
       missingReports: [],
+      totals: { presentToday: 1, notPresentToday: [], redCircles: 8 },
       misStatus: { final: false, text: "" },
       rows: [
-        { employeeId: "a", name: "Asha Test", attendance: { plannedLeave: 2, unplannedLeave: 1, absent: 1, present: 18 }, mis: { complete: 9, redCircles: 8 }, salary: { misDays: 1 } },
-        { employeeId: "b", name: "Boss Test", attendance: { plannedLeave: 0, unplannedLeave: 0, absent: 0, present: 22 }, mis: null, salary: { misDays: 0 } },
+        { employeeId: "a", name: "Asha Test", attendance: { plannedLeave: 2, unplannedLeave: 1, absent: 1, present: 18 }, mis: { complete: 9, redCircles: 8, deductionDays: 1 } },
+        { employeeId: "b", name: "Boss Test", attendance: { plannedLeave: 0, unplannedLeave: 0, absent: 0, present: 22 }, mis: null },
       ],
     },
   })),
@@ -35,24 +49,60 @@ vi.mock("../src/services/staffSummary", () => ({
 import { buildXlsx } from "../src/lib/xlsx";
 import { attendanceFor } from "../src/services/attendance";
 import { leaveAndPresent } from "../src/services/misLeave";
-import { computeSalary, getSalaryMonth, linkSalaryRows, parseSalaryFile, salaryBook } from "../src/services/salary";
+import { advanceFor, circlesFor, circleSum, computeSalary, daysInMonth } from "../src/services/payrollRules";
+import { getSalaryMonth, linkSalaryRows, parseSalaryFile, salaryBook } from "../src/services/salary";
 
-const base = { salary: 30000, planned: 2, unplanned: 1, absent: 1, misDays: 1, paidLeave: null, otherDays: null, daysCut: null, nps: null, advance: null };
-const entry = (o: object) => ({ personId: "p1", month: "2026-12", salary: null, nps: null, paidLeave: null, otherDays: null, daysCut: null, advance: null, note: null, ...o });
+const base = { salary: 31000, monthDays: 31, paidAuto: 2, unpaidLeave: 1, absent: 1, halfDays: 0, weeklyOffs: 0, misDays: 1, smallDays: 0, bigDays: 0, paidLeave: null, freeLeave: null, fromBalance: null, otherDays: null, daysCut: null, nps: null, advance: 0 };
+const NONE = { salary: null, nps: null, paidLeave: null, freeLeave: null, fromBalance: null, otherDays: null, daysCut: null, advance: null, note: null, smallCircles: null, bigCircles: null, cfSmall: null, cfBig: null, adjSmall: null, adjBig: null, earlyComing: null, cfEarly: null, earlyLeaving: null, cfLeave: null };
+const entry = (o: object) => ({ personId: "p1", month: "2026-12", ...NONE, ...o });
 
 describe("salary sum", () => {
-  it("cuts unplanned leave, absent and MIS days; planned leave is paid", () => {
-    expect(computeSalary(base)).toEqual({ leaveDays: 4, paidLeave: 2, attendanceDays: 2, autoDays: 3, daysCut: 3, cutAmount: 3000, net: 27000 });
+  it("absent 2 days = 1 day cut (1 free leave); paid leave is not cut; day = salary / days in the month", () => {
+    expect(computeSalary(base)).toMatchObject({ leaveDays: 4, paidLeave: 2, notPaid: 2, freeLeave: 1, attendanceDays: 1, autoDays: 2, cutAmount: 2000, net: 29000 });
+    expect(["2026-12", "2026-11", "2027-02", "2028-02"].map(daysInMonth)).toEqual([31, 30, 28, 29]);
   });
-  it("follows an edited paid leave, other days, NPS and advance", () => {
-    expect(computeSalary({ ...base, paidLeave: 3.5, otherDays: 4, nps: 5000, advance: 2000 })).toMatchObject({ attendanceDays: 0.5, daysCut: 5.5, cutAmount: 5500, net: 17500 });
-    expect(computeSalary({ ...base, paidLeave: 10 }).attendanceDays).toBe(0);
+  it("the free leave never goes below zero and doesn't cover weekly offs, MIS or circles", () => {
+    expect(computeSalary({ ...base, unpaidLeave: 0, absent: 0, misDays: 0 })).toMatchObject({ freeLeave: 0, autoDays: 0 });
+    expect(computeSalary({ ...base, unpaidLeave: 0, absent: 0, halfDays: 1, misDays: 0 })).toMatchObject({ freeLeave: 0.5, autoDays: 0 });
+    expect(computeSalary({ ...base, unpaidLeave: 0, absent: 0, weeklyOffs: 1, smallDays: 1, bigDays: 1 }).autoDays).toBe(4);
   });
-  it("HR's own number of days wins — also 0", () => {
-    expect(computeSalary({ ...base, daysCut: 0 })).toMatchObject({ autoDays: 3, daysCut: 0, net: 30000 });
-    expect(computeSalary({ ...base, daysCut: 31 }).net).toBe(0); // never below zero for days
+  it("follows typed paid leave, free leave, leave balance, other days, NPS, advance", () => {
+    expect(computeSalary({ ...base, paidLeave: 0, freeLeave: 0, fromBalance: 1, otherDays: 0.5, misDays: 0, nps: 500, advance: 2000 })).toMatchObject({ attendanceDays: 3, daysCut: 3.5, cutAmount: 3500, net: 25000 });
   });
-  it("no salary set = no amount", () => expect(computeSalary({ ...base, salary: null })).toMatchObject({ cutAmount: null, net: null, daysCut: 3 }));
+  it("HR's own number of days wins — also 0; no salary = no amount", () => {
+    expect(computeSalary({ ...base, daysCut: 0 })).toMatchObject({ autoDays: 2, daysCut: 0, net: 31000 });
+    expect(computeSalary({ ...base, salary: null })).toMatchObject({ cutAmount: null, net: null, daysCut: 2 });
+  });
+});
+
+describe("late circles", () => {
+  it("small: 5 → 4 carried; 6 → 1 day. Big: 3 → 2 carried; 4 → 1 day", () => {
+    expect(circleSum(0, 5, 0, 5)).toMatchObject({ waived: 1, days: 0, next: 4 });
+    expect(circleSum(0, 6, 0, 5)).toMatchObject({ waived: 1, days: 1, next: 0 });
+    expect(circleSum(0, 3, 0, 3)).toMatchObject({ waived: 1, days: 0, next: 2 });
+    expect(circleSum(0, 4, 0, 3)).toMatchObject({ waived: 1, days: 1, next: 0 });
+    expect(circleSum(1, 8, 0, 3)).toMatchObject({ days: 2, next: 2 }); // brought forward 1 + 8 − 1 = 8
+    expect(circleSum(0, 0, 0, 3)).toMatchObject({ waived: 0, days: 0, next: 0 });
+  });
+  it("coming early removes a circle", () => expect(circleSum(0, 6, 1, 5)).toMatchObject({ days: 0, next: 4 }));
+  it("carries through the months, also ones with nothing typed", () => {
+    const list = [entry({ month: "2026-11", smallCircles: 5, bigCircles: 3 }), entry({ month: "2027-01", smallCircles: 3, bigCircles: 2 })] as never;
+    expect(circlesFor(list, "2026-12").small).toMatchObject({ cf: 4, current: 0, next: 3 });
+    expect(circlesFor(list, "2027-01")).toMatchObject({ small: { cf: 3, days: 1, next: 0 }, big: { cf: 1, days: 0, next: 2 } });
+    expect(circlesFor([entry({ month: "2027-01", cfSmall: 0, smallCircles: 1 })] as never, "2027-01").small.next).toBe(0);
+  });
+});
+
+describe("advance recovery", () => {
+  const item = { amount: 5000, monthly: 2000, startMonth: "2026-12" };
+  it("the instalment every month until nothing is left", () => {
+    expect(advanceFor([item], [], "2026-11").deduct).toBe(0);
+    expect(advanceFor([item], [], "2026-12")).toEqual({ open: 5000, planned: 2000, deduct: 2000, left: 3000 });
+    expect(advanceFor([item], [], "2027-02")).toEqual({ open: 1000, planned: 1000, deduct: 1000, left: 0 });
+    expect(advanceFor([item], [], "2027-03").deduct).toBe(0);
+  });
+  it("a month typed by HR counts instead", () => expect(advanceFor([item], [{ month: "2026-12", advance: 0 }], "2027-01")).toMatchObject({ open: 5000, deduct: 2000 }));
+  it("typed without an advance on record = just that month", () => expect(advanceFor([], [{ month: "2026-12", advance: 700 }], "2026-12").deduct).toBe(700));
 });
 
 describe("salary month", () => {
@@ -73,15 +123,16 @@ describe("salary month", () => {
     const s = await getSalaryMonth("c", "2026-12");
     const a = s.rows.find((r) => r.employeeId === "a")!;
     expect(a).toMatchObject({ salary: 30000, nps: 500, advance: 100, daysCut: null, toCheck: 1 });
-    expect(a.result).toMatchObject({ daysCut: 3, net: 26400 });
+    // 2 not paid − 1 free + 1 Sunday + 1 MIS = 3 days of 30000 / 31.
+    expect(a.result).toMatchObject({ daysCut: 3, cutAmount: 2903, net: 26497 });
     expect(a.cells).toEqual([{ date: "2026-12-01", att: "EL", note: "x", mis: "EL" }]);
     expect(s.hidden).toEqual([{ personId: "p2", name: "Boss Test" }]);
     expect(s.rows.map((r) => r.name)).toEqual(["Asha Test", "Outside Person"]);
-    expect(s.totals).toMatchObject({ net: 36400, salary: 40000, daysCut: 3 });
+    expect(s.totals).toMatchObject({ net: 36174, salary: 40000, daysCut: 4 });
   });
   it("the Excel tab has the same width in every row", async () => {
     const rows = salaryBook(await getSalaryMonth("c", "2026-12")).sheets[0].rows;
-    expect(new Set(rows.slice(2, 6).map((r) => r.length))).toEqual(new Set([17]));
+    expect(new Set(rows.slice(2, 6).map((r) => r.length)).size).toBe(1);
   });
 });
 
@@ -102,8 +153,8 @@ describe("salary Excel", () => {
     );
     expect(f.month).toBe("2026-11");
     expect(f.rows).toEqual([
-      { line: 3, name: "Asha Test", salary: 38000, nps: null, hold: 4, advance: 2000, remarks: null },
-      { line: 5, name: "Gone Person", salary: 27000, nps: 5000, hold: null, advance: null, remarks: "ABSCONDED" },
+      { line: 3, name: "Asha Test", salary: 38000, nps: null, hold: 4, advance: 2000, remarks: null, firm: null, leaveBalance: null, advanceLeft: null },
+      { line: 5, name: "Gone Person", salary: 27000, nps: 5000, hold: null, advance: null, remarks: "ABSCONDED", firm: null, leaveBalance: null, advanceLeft: null },
     ]);
   });
   it("links names, never the same person twice, and marks guesses", () => {

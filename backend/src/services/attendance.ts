@@ -22,15 +22,19 @@ import { buildWorkbook, type XlsxBook, type XlsxStyle } from "../lib/xlsx";
 import {
   cleanName,
   kindOf,
+  intimationDays,
+  periodsIn,
   type PlannedRow,
   type RowKind,
 } from "./misIntimation";
-import { leaveAndPresent, type LeaveDay } from "./misLeave";
+import { expandDates, isOutside, leaveAndPresent, namePool, type LeaveDay } from "./misLeave";
 import { businessDateString } from "./msiService";
 import {
+  addDaysTo,
   forPerson,
   getWorkCalendar,
   offDay,
+  shortDate,
   type WorkCalendar,
 } from "./workCalendar";
 
@@ -45,7 +49,7 @@ export class AttendanceError extends Error {
 
 /**
  * P   present            PL  present — late       PH  present — half day     PW  present — work from home
- * A   absent             OL  planned leave        EL  emergency leave         SO  Saturday off
+ * A   absent             OL  paid leave           EL  leave, salary cut        SO  Saturday off
  * OFF Sunday / 2nd Saturday / holiday / weekly off
  * ?   named on the report for something else (e.g. "NISM exam") — HR to check
  * NR  no report uploaded for that working day       (blank) future / today before the report
@@ -79,8 +83,8 @@ export const ATT_CODES: {
     counts: "present",
   },
   { code: "A", label: "Absent", tone: "red", counts: "absent" },
-  { code: "OL", label: "Planned leave", tone: "blue", counts: "leave" },
-  { code: "EL", label: "Emergency leave", tone: "purple", counts: "leave" },
+  { code: "OL", label: "Paid leave (advance leave application)", tone: "blue", counts: "leave" },
+  { code: "EL", label: "Leave — salary cut", tone: "purple", counts: "leave" },
   { code: "SO", label: "Saturday off", tone: "gray", counts: "off" },
   {
     code: "OFF",
@@ -117,6 +121,7 @@ export interface ReportMention {
 
 const KIND_CODE: Partial<Record<RowKind, AttCode>> = {
   ABSENT: "A",
+  ON_DUTY: "P",
   SATURDAY_OFF: "SO",
   LATE: "PL",
   HALF_DAY: "PH",
@@ -126,7 +131,11 @@ const KIND_CODE: Partial<Record<RowKind, AttCode>> = {
 const PRESENT: AttCode[] = ["P", "PL", "PH", "PW"];
 
 /**
- * Pure: one person's day.
+ * Pure: one person's day (rules of 29 Dec 2026).
+ *   - Named under "Advance Leave application received" for this day, on any
+ *     report = PAID leave, also when the day's own report lists them as on leave.
+ *   - Named on the day's report as on leave or absent, without that = salary cut.
+ *   - Not named = present.
  * `mentions` = this person's rows on the day's report (null = no report that day).
  */
 export function attendanceFor(o: {
@@ -135,66 +144,70 @@ export function attendanceFor(o: {
   off: { code: string; name: string } | null;
   leave: LeaveDay | undefined;
   mentions: ReportMention[] | null;
+  /** The day is covered by an advance leave application (the report it was on). */
+  advance?: string | null;
   /** HR marked this day as present. */
   hrPresent?: boolean;
 }): AttCell {
   if (o.date > o.today) return { code: null, note: null };
   if (o.off) return { code: "OFF", note: o.off.name };
   if (o.hrPresent) return { code: "P", note: "Present — set by HR" };
-  // HR's own decision (Attendance page / Leave Records) beats everything on the report.
-  if (o.leave?.byHr) return { code: o.leave.code, note: o.leave.reason };
+  const paid: AttCell | null = o.advance ? { code: "OL", note: `Paid leave — ${o.advance}` } : null;
   const named = o.mentions ?? [];
-  // Strongest first: absent > leave > Saturday off > check > late/half day/WFH.
-  const leaveRow = named.find((m) => m.kind === "LEAVE");
-  const absent = named.find((m) => m.kind === "ABSENT");
-  if (absent)
-    return { code: "A", note: absent.text || "Absent (Intimation Report)" };
-  if (o.leave && o.leave.code !== "A")
-    return {
-      code: o.leave.code === "SO" ? "SO" : o.leave.code,
-      note: o.leave.reason,
-    };
-  if (o.leave?.code === "A") return { code: "A", note: o.leave.reason };
-  if (leaveRow)
-    return {
-      code: "EL",
-      note: `${leaveRow.text || "Leave"} (Intimation Report — no leave record found, counted as leave)`,
-    };
-  const so = named.find((m) => m.kind === "SATURDAY_OFF");
-  if (so) return { code: "SO", note: "Saturday off (Intimation Report)" };
-  const other = named.find((m) => m.kind === "OTHER");
-  const presentNote = named.filter(
-    (m) => m.kind === "LATE" || m.kind === "HALF_DAY" || m.kind === "WFH",
-  );
-  if (presentNote.length) {
-    const m = presentNote[0];
-    return {
-      code: KIND_CODE[m.kind]!,
-      note:
-        [m.text, other ? `also: ${other.text}` : null]
-          .filter(Boolean)
-          .join(" · ") || null,
-    };
+  const has = (k: RowKind) => named.find((m) => m.kind === k);
+  // They did come: late, half day, work from home, on duty.
+  const came = has("HALF_DAY") ?? has("LATE") ?? has("WFH") ?? has("ON_DUTY");
+  // HR's own decision (Attendance / Payroll page, Leave Records) beats the report.
+  if (o.leave?.byHr) {
+    if (o.leave.code === "A" || o.leave.code === "SO") return { code: o.leave.code, note: o.leave.reason };
+    if (o.leave.paid) return { code: "OL", note: o.leave.reason };
+    if (o.leave.code === "OL" && !paid && came) return { code: "?", note: `${o.leave.reason} But the day's report says: ${came.text || came.kind.toLowerCase()} — check.` };
+    if (o.leave.code === "OL") return paid ?? { code: "EL", note: `${o.leave.reason} Not under "Advance leave" on any report, so it is not paid.` };
+    return { code: "EL", note: o.leave.reason };
   }
-  if (other)
-    return { code: "?", note: other.text || "Named on the Intimation Report" };
-  if (o.mentions === null)
-    return {
-      code: o.date === o.today ? null : "NR",
-      note:
-        o.date === o.today
-          ? null
-          : "No Intimation Report uploaded for this day.",
-    };
+  const absent = has("ABSENT");
+  const leaveRow = has("LEAVE");
+  const other = has("OTHER");
+  if (paid && !came && !has("SATURDAY_OFF")) return paid;
+  if (absent) return { code: "A", note: absent.text || "Absent (Intimation Report)" };
+  if (leaveRow) return { code: "EL", note: `${leaveRow.text || "Leave"} — on the day's report, no advance application` };
+  if (has("SATURDAY_OFF")) return { code: "SO", note: "Saturday off (Intimation Report)" };
+  if (came) return { code: KIND_CODE[came.kind]!, note: [came.text, other ? `also: ${other.text}` : null].filter(Boolean).join(" · ") || null };
+  const form = o.leave?.source === "FORM" ? o.leave : null;
+  if (other) return form ? { code: "EL", note: `${form.reason} On the day's report, no advance application.` } : { code: "?", note: other.text || "Named on the Intimation Report" };
+  if (o.mentions === null && o.date === o.today) return { code: null, note: null };
+  if (form) return { code: "?", note: `${form.reason} But not named on the day's report — check.` };
+  if (o.mentions === null) return { code: "NR", note: "No Intimation Report uploaded for this day." };
   return { code: "P", note: null };
 }
 
+const LEAVE_DAY = (c: AttCell | undefined) => c?.code === "A" || c?.code === "OL" || c?.code === "EL";
+
 /**
- * Salary rule for attendance (Dec 2026): absent = 1 day cut; unplanned
- * (emergency) leave = 1 day cut, whatever the reason given on the report;
- * planned leave = no cut. Late, half day, WFH, Saturday off: no cut.
+ * Pure: weekly offs inside continuous leave (rule 1 of 29 Dec 2026). When the
+ * working days on both sides of a weekly off (Sunday, 2nd Saturday, a Saturday
+ * off) are leave or absent — approved or not — the weekly off is cut too.
+ * A holiday in between doesn't break the leave and is not cut itself.
+ * `days` are consecutive dates; `off` is the calendar's code for the day.
  */
-export const ATT_CUT: Partial<Record<AttCode, number>> = { A: 1, EL: 1 };
+export function weeklyOffsInLeave(days: { date: string; off: string | null; cell: AttCell }[]): string[] {
+  const out: string[] = [];
+  let since: number | null = null; // the last leave day, while only off days follow it
+  days.forEach((d, i) => {
+    if (LEAVE_DAY(d.cell)) {
+      if (since !== null) for (const x of days.slice(since + 1, i)) if (x.off !== "H") out.push(x.date);
+      since = i;
+    } else if (!(d.off || d.cell.code === "SO")) since = null;
+  });
+  return out;
+}
+
+/**
+ * Days cut for each code: absent and unpaid leave = 1, half day = ½ (as on the
+ * company's salary sheet). Paid leave, late, WFH, Saturday off = 0. The
+ * company's 1 leave a month is taken off afterwards, on the Payroll page.
+ */
+export const ATT_CUT: Partial<Record<AttCode, number>> = { A: 1, EL: 1, PH: 0.5 };
 
 export interface AttSummary {
   present: number;
@@ -203,11 +216,11 @@ export interface AttSummary {
   wfh: number;
   absent: number;
   leave: number;
-  /** Planned leave days (no salary cut). */
+  /** Paid leave days (advance application). */
   plannedLeave: number;
-  /** Unplanned / emergency leave days (salary cut). */
+  /** Leave without an advance application (salary cut). */
   unplannedLeave: number;
-  /** Salary days cut for attendance: absent + unplanned leave. */
+  /** Absent + unpaid leave + ½ for a half day (before the 1 leave a month). */
   cutDays: number;
   saturdayOff: number;
   toCheck: number;
@@ -270,6 +283,12 @@ export async function getAttendanceMonth(
     throw new AttendanceError(400, "Invalid month — use YYYY-MM.");
   const dates = monthDates(month);
   const cal: WorkCalendar = await getWorkCalendar(companyId);
+  // A few days on each side, so leave across a weekend at the month's edge is seen.
+  const range = [
+    ...Array.from({ length: 10 }, (_, i) => addDaysTo(dates[0], i - 10)),
+    ...dates,
+    ...Array.from({ length: 10 }, (_, i) => addDaysTo(dates[dates.length - 1], i + 1)),
+  ];
 
   // Staff: the same people as the Circle Report (username logins, anyone with an MIS file, weekly reporters).
   const employees = await prisma.employee.findMany({
@@ -297,74 +316,76 @@ export async function getAttendanceMonth(
     where: {
       companyId,
       reportDate: {
-        gte: new Date(`${dates[0]}T00:00:00Z`),
-        lte: new Date(`${dates[dates.length - 1]}T00:00:00Z`),
+        gte: new Date(`${addDaysTo(dates[0], -120)}T00:00:00Z`), // advance applications come before the leave
+        lte: new Date(`${range[range.length - 1]}T00:00:00Z`),
       },
     },
     select: { reportDate: true, rows: true },
   });
-  const { people } = await import("./misLeave");
   const { matchPersonByName } = await import("./misEmail");
-  const all = await people(companyId);
-  const staffForMatch = all.filter((p) =>
-    employees.some((e) => e.id === p.employeeId),
-  );
+  const all = await namePool(companyId);
+  const staffForMatch = all.filter((p) => isOutside(p.employeeId) || employees.some((e) => e.id === p.employeeId));
+  const personFor = (raw: string) => {
+    const name = cleanName(raw);
+    return name ? (matchPersonByName(staffForMatch, name) ?? matchPersonByName(all, name)) : null;
+  };
+  const isBlank = (raw: string) => !cleanName(raw) || /^(nil|na|n\/a|none|-+)$/i.test(cleanName(raw));
   const byDate = new Map<string, ReportMention[]>();
+  /** "id|date" → where the advance application was seen. */
+  const advance = new Map<string, string>();
   const unmatched: { date: string; name: string; text: string }[] = [];
+  const inMonth = (d: string) => d.slice(0, 7) === month;
   for (const r of reports) {
     const date = isoOf(r.reportDate);
     const list: ReportMention[] = [];
     for (const row of (r.rows as unknown as PlannedRow[]) ?? []) {
-      if (row.section !== "INTIMATION") continue; // advance applications are leave for other days (already in leave records)
       const raw = (row.raw ?? {}) as Record<string, string>;
-      const name = cleanName(row.name ?? "");
-      if (!name || /^(nil|na|n\/a|none|-+)$/i.test(name)) continue;
-      const hit =
-        matchPersonByName(staffForMatch, name) ?? matchPersonByName(all, name);
-      const kind = row.kind ?? kindOf(`${raw.type ?? ""} ${raw.status ?? ""}`);
-      const text = [
-        raw.type,
-        raw.status,
-        row.reason && !/^nil$/i.test(row.reason) ? row.reason : null,
-      ]
-        .filter((x) => x && String(x).trim())
-        .join(" — ");
-      list.push({
-        employeeId: hit?.employeeId ?? null,
-        name: row.name,
-        kind,
-        text,
-      });
-      if (!hit) unmatched.push({ date, name: row.name, text });
+      if (isBlank(row.name ?? "")) continue;
+      const hit = personFor(row.name);
+      if (row.section === "ADVANCE") {
+        const periods = periodsIn(raw.leaveDates ?? "");
+        const text = `advance leave application on the report of ${shortDate(date)}${row.reason && !/^nil$/i.test(row.reason) ? ` (${row.reason})` : ""}`;
+        for (const p of periods)
+          for (const d of expandDates(p.from, p.to)) if (hit && !advance.has(`${hit.employeeId}|${d}`)) advance.set(`${hit.employeeId}|${d}`, text);
+        if (!hit && inMonth(date)) unmatched.push({ date, name: row.name, text: `Advance leave ${raw.leaveDates ?? ""}` });
+        continue;
+      }
+      const words = `${raw.type ?? ""} ${raw.status ?? ""}`;
+      let kind = words.trim() ? kindOf(words) : (row.kind ?? "OTHER");
+      // Leave written for later days only: they will be on those days' reports. Check this day.
+      if (kind === "LEAVE" && !intimationDays(words, date).some((p) => p.from <= date && p.to >= date)) kind = "OTHER";
+      const text = [raw.type, raw.status, row.reason && !/^nil$/i.test(row.reason) ? row.reason : null].filter((x) => x && String(x).trim()).join(" — ");
+      list.push({ employeeId: hit?.employeeId ?? null, name: row.name, kind, text });
+      if (!hit && inMonth(date)) unmatched.push({ date, name: row.name, text });
     }
     byDate.set(date, list);
   }
 
-  const { leaves, present } = await leaveAndPresent(companyId, dates[0], dates[dates.length - 1]);
+  const { leaves, present } = await leaveAndPresent(companyId, range[0], range[range.length - 1]);
 
-  const rows = employees.map((e) => {
-    const pcal = forPerson(cal, e);
-    const cells: Record<string, AttCell> = {};
-    for (const date of dates) {
-      const mentions = byDate.has(date)
-        ? byDate.get(date)!.filter((m) => m.employeeId === e.id)
-        : null;
-      cells[date] = attendanceFor({
+  const buildRow = (id: string, name: string, pcal: WorkCalendar) => {
+    const line = range.map((date) => {
+      const off = offDay(date, pcal);
+      const cell = attendanceFor({
         date,
         today,
-        off: offDay(date, pcal),
-        leave: leaves.get(`${e.id}|${date}`),
-        hrPresent: present.has(`${e.id}|${date}`),
-        mentions,
+        off,
+        leave: leaves.get(`${id}|${date}`),
+        hrPresent: present.has(`${id}|${date}`),
+        advance: advance.get(`${id}|${date}`) ?? null,
+        mentions: byDate.has(date) ? byDate.get(date)!.filter((m) => m.employeeId === id) : null,
       });
-    }
-    return {
-      employeeId: e.id,
-      name: `${e.firstName} ${e.lastName}`.trim(),
-      cells,
-      summary: summarize(Object.values(cells)),
-    };
-  });
+      return { date, off: off?.code ?? null, cell };
+    });
+    const cells: Record<string, AttCell> = {};
+    for (const x of line) if (inMonth(x.date)) cells[x.date] = x.cell;
+    /** Weekly offs of this month cut because the leave runs over them. */
+    const weeklyOffCut = weeklyOffsInLeave(line).filter(inMonth);
+    return { employeeId: id, name, cells, weeklyOffCut, summary: summarize(Object.values(cells)) };
+  };
+  const rows = employees.map((e) => buildRow(e.id, `${e.firstName} ${e.lastName}`.trim(), forPerson(cal, e)));
+  // Payroll people without a login: their days come from the report too.
+  const outside = [...new Map(all.filter((p) => isOutside(p.employeeId)).map((p) => [p.employeeId, p])).values()].map((p) => buildRow(p.employeeId, p.name, cal));
 
   const days = dates.map((d) => {
     const off = offDay(d, cal);
@@ -377,6 +398,8 @@ export async function getAttendanceMonth(
       hasReport: byDate.has(d),
     };
   });
+  // The office may have been open on a holiday: a report naming people was uploaded for it.
+  const openHolidays = days.filter((d) => offDay(d.date, cal)?.code === "H" && byDate.get(d.date)?.some((m) => ["ABSENT", "HALF_DAY", "LATE", "LEAVE"].includes(m.kind))).map((d) => d.date);
   const missingReports = days
     .filter((d) => !d.isOff && !d.hasReport && d.date < today)
     .map((d) => d.date);
@@ -397,6 +420,8 @@ export async function getAttendanceMonth(
     rows,
     codes: ATT_CODES,
     missingReports,
+    openHolidays,
+    outside,
     unmatched,
     totals: {
       people: rows.length,
@@ -409,13 +434,13 @@ export async function getAttendanceMonth(
     },
     rules: [
       "Attendance comes from the Daily Intimation Report uploaded on Leave Records. Anyone not named on a day's report is present.",
-      "Late, half day and work from home count as present (shown with a note).",
-      "Absent, planned leave (OL) and emergency leave (EL) are not present. Leave from the leave form or added in MailPilot also counts.",
-      "Salary: absent = 1 day cut; unplanned (emergency) leave = 1 day cut, whatever the reason on the report; planned leave = no cut.",
-      "Click a day to set it yourself: present, planned leave (no cut), unplanned leave (cut) or absent (cut). Your choice beats the report and shows on the MIS Circle Report too.",
-      "Sundays, the 2nd Saturday, holidays and Saturday off are off days — not counted.",
-      'A working day with no report uploaded shows "NR" and is not counted — upload that day\'s report to fill it in.',
-      "Attendance is separate from MIS: it does not change MIS circles or salary.",
+      'Paid leave (OL): the person is under "Advance Leave application received" for that day, on any report. It stays paid when the day\'s own report lists them too.',
+      "Leave (EL) and absent (A): on the day's report without an advance application = salary cut, whatever the reason.",
+      "Half day = ½ day. Late, work from home and on duty count as present.",
+      "Leave on both sides of a weekly off (e.g. Saturday and Monday): the weekly off is cut too, approved or not.",
+      "Everyone gets 1 leave a month from the company; it is taken off the absent days on the Payroll page.",
+      "Click a day to set it yourself: present, paid leave, leave (cut) or absent (cut). Your choice beats the report.",
+      'A working day with no report uploaded shows "NR" and is not counted. A yellow "?" needs a check and is not cut.',
     ],
   };
 }
@@ -456,9 +481,9 @@ export function attendanceBook(
     "Half day",
     "WFH",
     "Absent",
-    "Planned leave",
-    "Unplanned leave",
-    "Salary days cut",
+    "Paid leave",
+    "Leave (cut)",
+    "Days before free leave",
     "Attendance %",
     "No report",
   ];
@@ -522,7 +547,7 @@ export function attendanceBook(
             { v: c.label },
           ]),
           [],
-          ["Salary: absent = 1 day cut; unplanned (emergency) leave = 1 day cut; planned leave = no cut."],
+          ["Absent and leave without an advance application = 1 day; half day = ½; paid leave = no cut. The 1 free leave a month and weekly offs are on the Payroll tab."],
         ],
         colWidths: [24, ...a.days.map(() => 7), 9, 7, 9, 7, 8, 13, 15, 15, 13, 10],
         freeze: { row: 3, col: 1 },

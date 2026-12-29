@@ -1,0 +1,153 @@
+'use client';
+
+import { useState } from 'react';
+import { useMutation, useQueryClient } from '@tanstack/react-query';
+import { Trash2 } from 'lucide-react';
+import api from '@/services/api';
+import { DayStrip } from './DayStrip';
+import { EditCell } from './EditCell';
+import { errText, rs, type EntryPatch, type SalaryData, type SalaryRow } from './salaryApi';
+
+const num = (v: number | string | null) => v as number | null;
+
+/** Everything about one person that doesn't need a column of its own. */
+export function PersonPanel({ r, d, save, onHide }: { r: SalaryRow; d: SalaryData; save: (r: SalaryRow, p: EntryPatch) => Promise<void>; onHide: () => void }) {
+  const qc = useQueryClient();
+  const done = () => Promise.all(['salary', 'mis-circle'].map((k) => qc.invalidateQueries({ queryKey: [k] })));
+  const key = { personId: r.personId, employeeId: r.employeeId };
+  const info = async (p: { aliases?: string | null; shift?: string | null; firm?: string | null }) => {
+    await api.put('/mis/salary/person-info', { ...key, ...p });
+    await done();
+  };
+  const mis = useMutation({ mutationFn: async (needed: boolean) => api.put('/mis/salary/mis-needed', { employeeId: r.employeeId, needed }), onSuccess: done });
+  const c = r.circles;
+
+  return (
+    <div className="space-y-5 text-sm">
+      <DayStrip row={r} today={d.today} />
+
+      <div className="flex flex-wrap gap-x-10 gap-y-5">
+        <section className="space-y-2">
+          <h4 className="font-semibold">Coming early (approved)</h4>
+          <Line label="Early-coming days brought forward">
+            <EditCell value={r.typed.cfEarly} auto={c.early.cf} edited={r.typed.cfEarly !== null} label={`Early-coming days brought forward for ${r.name}`} onSave={(v) => save(r, { cfEarly: num(v) })} className="w-16" />
+          </Line>
+          <Line label={`Early-coming days in ${d.circleMonth}`}>
+            <EditCell value={r.typed.earlyComing} label={`Early-coming days of ${r.name}`} onSave={(v) => save(r, { earlyComing: num(v) })} className="w-16" />
+          </Line>
+          <Line label="Small circles to remove">
+            <EditCell value={r.typed.adjSmall} label={`Small circles removed for ${r.name}`} onSave={(v) => save(r, { adjSmall: num(v) })} className="w-16" />
+          </Line>
+          <Line label="Big circles to remove">
+            <EditCell value={r.typed.adjBig} label={`Big circles removed for ${r.name}`} onSave={(v) => save(r, { adjBig: num(v) })} className="w-16" />
+          </Line>
+          <p className="text-xs text-gray-500">Early-coming days left for next month: {c.early.next}</p>
+        </section>
+
+        <section className="space-y-2">
+          <h4 className="font-semibold">Leave balance</h4>
+          <Line label="Brought forward">
+            <EditCell value={r.typed.cfLeave} auto={c.leaveBalance.open ?? undefined} edited={false} label={`Leave balance of ${r.name}`} onSave={(v) => save(r, { cfLeave: num(v) })} className="w-16" />
+          </Line>
+          <Line label="Use for unpaid days this month">
+            <EditCell value={r.fromBalance} label={`Leave balance used by ${r.name}`} onSave={(v) => save(r, { fromBalance: num(v) })} className="w-16" />
+          </Line>
+          <p className="text-xs text-gray-500">Left: {c.leaveBalance.next ?? 'not set'}. Used only when you type it.</p>
+        </section>
+
+        <Advances r={r} d={d} onDone={done} />
+
+        <section className="space-y-2">
+          <h4 className="font-semibold">Details</h4>
+          <Line label="Office time">
+            <EditCell text value={r.shift} label={`Office time of ${r.name}`} onSave={(v) => info({ shift: v as string | null })} className="w-56" />
+          </Line>
+          <Line label="Company">
+            <EditCell text value={r.firm} label={`Company of ${r.name}`} onSave={(v) => info({ firm: v as string | null })} className="w-56" />
+          </Line>
+          <Line label="Other names on the report">
+            <EditCell text value={r.aliases} label={`Other names of ${r.name}`} placeholder="comma between names" onSave={(v) => info({ aliases: v as string | null })} className="w-56" />
+          </Line>
+          <Line label="Early leaving (ED)">
+            <EditCell value={r.earlyLeaving} label={`Early leaving of ${r.name}`} onSave={(v) => save(r, { earlyLeaving: num(v) })} className="w-16" />
+          </Line>
+        </section>
+      </div>
+
+      <div className="flex flex-wrap items-center gap-3">
+        {r.employeeId && (
+          <button onClick={() => mis.mutate(r.offMis)} disabled={mis.isPending} className="btn-secondary text-xs">
+            {r.offMis ? `Put ${r.name} back on MIS` : `Remove ${r.name} from MIS`}
+          </button>
+        )}
+        <button onClick={onHide} className="btn-secondary text-xs">
+          Take {r.name} off the payroll
+        </button>
+        {mis.isError && <span className="text-xs text-red-600">{errText(mis.error, 'Could not save.')}</span>}
+      </div>
+    </div>
+  );
+}
+
+function Line({ label, children }: { label: string; children: React.ReactNode }) {
+  return (
+    <div className="flex items-center justify-between gap-4">
+      <span className="text-gray-600 dark:text-gray-400">{label}</span>
+      {children}
+    </div>
+  );
+}
+
+function Advances({ r, d, onDone }: { r: SalaryRow; d: SalaryData; onDone: () => Promise<unknown> }) {
+  const empty = { amount: '', monthly: '', startMonth: d.month, department: '', approvedBy: '' };
+  const [f, setF] = useState(empty);
+  const add = useMutation({
+    mutationFn: async () => api.post('/mis/salary/advance', { personId: r.personId, employeeId: r.employeeId, ...f, amount: Number(f.amount), monthly: Number(f.monthly) }),
+    onSuccess: async () => {
+      setF(empty);
+      await onDone();
+    },
+  });
+  const remove = useMutation({ mutationFn: async (id: string) => api.delete(`/mis/salary/advance/${id}`), onSuccess: onDone });
+  const field = (k: keyof typeof f, label: string, type = 'text', w = 'w-28') => (
+    <label className="text-xs text-gray-500">
+      {label}
+      <input type={type} min={type === 'number' ? 1 : undefined} value={f[k]} onChange={(e) => setF({ ...f, [k]: e.target.value })} className={`block mt-0.5 ${w} px-2 py-1 text-sm text-gray-900 dark:text-gray-100 border border-gray-200 dark:border-gray-700 rounded-md bg-transparent`} />
+    </label>
+  );
+  return (
+    <section className="space-y-2">
+      <h4 className="font-semibold">Advance recovery</h4>
+      {r.advanceLedger.items.map((i) => (
+        <p key={i.id} className="flex items-center gap-2">
+          <span>
+            {rs(i.amount)}, {rs(i.monthly)} a month from {i.startMonth}
+            {i.department && ` · ${i.department}`}
+            {i.approvedBy && ` · approved by ${i.approvedBy}`}
+          </span>
+          <button onClick={() => remove.mutate(i.id)} disabled={remove.isPending} aria-label={`Remove this advance of ${r.name}`} className="text-gray-400 hover:text-red-600">
+            <Trash2 className="w-3.5 h-3.5" />
+          </button>
+        </p>
+      ))}
+      {r.advanceLedger.items.length > 0 && <p className="text-xs text-gray-500">Left after this month: {rs(r.advanceLedger.left)}</p>}
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          add.mutate();
+        }}
+        className="flex flex-wrap items-end gap-2 max-w-md"
+      >
+        {field('amount', 'Advance ₹', 'number', 'w-24')}
+        {field('monthly', 'Cut a month ₹', 'number', 'w-24')}
+        {field('startMonth', 'From', 'month', 'w-36')}
+        {field('department', 'Department')}
+        {field('approvedBy', 'Approved by')}
+        <button disabled={add.isPending || !f.amount || !f.monthly} className="btn-secondary text-xs">
+          Add advance
+        </button>
+      </form>
+      {(add.isError || remove.isError) && <p className="text-xs text-red-600">{errText(add.error ?? remove.error, 'Could not save.')}</p>}
+    </section>
+  );
+}

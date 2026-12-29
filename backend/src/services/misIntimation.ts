@@ -28,7 +28,7 @@ import { Prisma } from "../generated/prisma/client";
 import { prisma } from "../lib/db";
 import { GroqRateLimitError, invokeLLM, VISION_MODEL } from "../lib/llm";
 import { deleteMsiFiles, getMsiFile, makeMsiStorageKey, putMsiFile } from "../lib/msiStorage";
-import { getLeaveSettings, LeaveError, people, type LeaveType } from "./misLeave";
+import { getLeaveSettings, isOutside, LeaveError, namePool, type LeaveType } from "./misLeave";
 import { validateFile } from "./msiService";
 import { addDaysTo, shortDate } from "./workCalendar";
 
@@ -170,7 +170,7 @@ export function cleanName(raw: string): string {
 // What each row means
 // ---------------------------------------------------------------------------
 
-export type RowKind = "LEAVE" | "SATURDAY_OFF" | "ABSENT" | "LATE" | "HALF_DAY" | "WFH" | "OTHER";
+export type RowKind = "LEAVE" | "SATURDAY_OFF" | "ABSENT" | "LATE" | "HALF_DAY" | "WFH" | "ON_DUTY" | "OTHER";
 
 export interface PlannedRow {
   section: "INTIMATION" | "ADVANCE";
@@ -191,13 +191,29 @@ export interface PlannedRow {
 
 export function kindOf(text: string): RowKind {
   const t = text.toLowerCase();
-  if (/saturday\s*off/.test(t)) return "SATURDAY_OFF";
-  if (/no\s*intimation|absent|without\s*(intimation|information)/.test(t)) return "ABSENT";
-  if (/half\s*day/.test(t)) return "HALF_DAY";
+  // The column's own heading copied into the cell says nothing about this person.
+  if (/half\s*day/.test(t) && /absent/.test(t) && /saturday/.test(t)) return "OTHER";
+  if (/saturday\b.*\boff/.test(t)) return "SATURDAY_OFF"; // "Saturday Off", "Saturday Play Off"
+  if (/\bno\s*int[a-z]*/.test(t) || /absent|without\s*(intimation|information)/.test(t)) return "ABSENT"; // "No Intimaition" too
+  if (/on\s*duty/.test(t)) return "ON_DUTY";
+  if (/half/.test(t)) return "HALF_DAY"; // "Half Day", "for 2nd Half"
   if (/\bwfh\b|work\s*from\s*home/.test(t)) return "WFH";
   if (/\blate\b/.test(t)) return "LATE";
   if (/leave/.test(t)) return "LEAVE";
   return "OTHER";
+}
+
+/**
+ * The days an "Intimation of leave" row is about: the report's own day, or
+ * the days from then on written there. Earlier dates are left out: those days have
+ * their own report, and mostly it is when the form was filled ("filled on 24.12.2026").
+ */
+export function intimationDays(text: string, reportDate: string): { from: string; to: string }[] {
+  const out = periodsIn(text)
+    .filter((p) => p.to >= reportDate)
+    .map((p) => ({ from: p.from < reportDate ? reportDate : p.from, to: p.to }));
+  // Only later days written ("leave for 20.11.2026") = not about the report's own day.
+  return out.length ? out : [{ from: reportDate, to: reportDate }];
 }
 
 const KIND_TEXT: Record<RowKind, string> = {
@@ -207,7 +223,8 @@ const KIND_TEXT: Record<RowKind, string> = {
   LATE: "Late — recorded (MIS still needed)",
   HALF_DAY: "Half day — recorded (MIS still needed)",
   WFH: "Work from home — recorded (MIS still needed)",
-  OTHER: "Recorded",
+  ON_DUTY: "On duty — counted as present",
+  OTHER: "Recorded — please check this day on the Attendance page",
 };
 const span = (f: string, t: string) => (f === t ? shortDate(f) : `${shortDate(f)} – ${shortDate(t)}`);
 
@@ -261,8 +278,7 @@ export function planReport(
     let mentions: PlannedRow["mentions"] = [];
     let result = KIND_TEXT[kind];
     if (kind === "LEAVE") {
-      const periods = periodsIn(`${r.type} ${r.status}`);
-      const list = periods.length ? periods : [{ from: reportDate, to: reportDate }];
+      const list = intimationDays(`${r.type} ${r.status}`, reportDate);
       const fromAdvance = who ? advanceBy.get(who.employeeId) ?? [] : [];
       const todo = list.filter(
         (p) => !(who && (fromAdvance.some((a) => a.from <= p.from && a.to >= p.to) || covered(who.employeeId, p.from, p.to, "INTIMATION"))),
@@ -307,6 +323,19 @@ const dv = (d: string) => new Date(`${d}T00:00:00.000Z`);
 const isoOf = (d: Date) => d.toISOString().slice(0, 10);
 
 /** Undo what a report added (a leave stays while another report still mentions it). */
+async function reportMatcher(companyId: string) {
+  const pool = await namePool(companyId);
+  const { matchPersonByName } = await import("./misEmail");
+  return (name: string) => {
+    const p = name ? matchPersonByName(pool, name) : null;
+    return p ? { employeeId: p.employeeId, name: p.name } : null;
+  };
+}
+
+/** Remove what is only for the Payroll page: people without a login have no leave record (their days come from the report itself). */
+const withLogin = (plan: PlannedRow[]): PlannedRow[] =>
+  plan.map((r) => (isOutside(r.employeeId) ? { ...r, employeeId: null, leave: [], mentions: [], result: `${r.result.replace(/ — person not found.*$/, "")} — counted on the Payroll page (no MailPilot login)` } : r));
+
 async function removeReportLeaves(companyId: string, reportDate: string) {
   const rows = await prisma.misLeave.findMany({ where: { companyId, source: "REPORT", editedInApp: false } });
   for (const r of rows) {
@@ -338,12 +367,7 @@ export async function uploadIntimationReport(
   if (!reportDate) throw new LeaveError(422, "Couldn't find the report's date in the image — choose the date and upload again.");
 
   const settings = await getLeaveSettings(companyId);
-  const staff = await people(companyId);
-  const { matchPersonByName } = await import("./misEmail");
-  const match = (name: string) => {
-    const p = name ? matchPersonByName(staff, name) : null;
-    return p ? { employeeId: p.employeeId, name: p.name } : null;
-  };
+  const match = await reportMatcher(companyId);
 
   // Start clean for this date (uploading the same day again replaces it).
   await removeReportLeaves(companyId, reportDate);
@@ -362,7 +386,7 @@ export async function uploadIntimationReport(
         (section === "INTIMATION" || l.source !== "REPORT" || l.leaveKind === ADVANCE_KIND),
     );
 
-  const plan = planReport(read, reportDate, settings.noticeDays, match, covered);
+  const plan = withLogin(planReport(read, reportDate, settings.noticeDays, match, covered));
 
   // Record the leave.
   let added = 0;
@@ -446,7 +470,7 @@ export async function uploadIntimationReport(
     dateFromImage: !!titleDate,
     rows: plan.map((r) => ({ section: r.section, name: r.name, matchedName: r.matchedName, kind: r.kind, result: r.result, reason: r.reason, replacement: r.replacement })),
     leaveAdded: added,
-    unmatched: plan.filter((r) => !r.employeeId).map((r) => r.name),
+    unmatched: plan.filter((r) => !r.matchedName).map((r) => r.name),
   };
 }
 
@@ -477,15 +501,80 @@ export async function intimationImage(companyId: string, id: string) {
   return { fileName: r.fileName, fileType: r.fileType, data };
 }
 
+const REBUILT = "REPORT_LEAVE_REBUILT_20261229";
+
+type NewLeave = { employeeId: string; name: string; advance: boolean; type: LeaveType; from: string; to: string; submitted: string; kind: string | null; reason: string | null; reports: string[] };
+
+/** Pure: the leave that a set of stored reports adds, oldest report first. */
+export function leavesFromReports(
+  reports: { reportDate: string; rows: PlannedRow[] }[],
+  match: (name: string) => { employeeId: string; name: string } | null,
+  other: { employeeId: string; from: string; to: string }[],
+): NewLeave[] {
+  let made: NewLeave[] = [];
+  for (const rep of [...reports].sort((a, b) => a.reportDate.localeCompare(b.reportDate))) {
+    const raw = (sec: string) => rep.rows.filter((r) => r.section === sec).map((r) => ({ name: r.name, type: "", status: "", formDate: "", leaveDates: "", reason: r.reason ?? "", replacement: r.replacement ?? "", ...(r.raw ?? {}) }));
+    const covered = (e: string, from: string, to: string, section: "ADVANCE" | "INTIMATION") =>
+      other.some((l) => l.employeeId === e && l.from <= from && l.to >= to) || made.some((l) => l.employeeId === e && l.from <= from && l.to >= to && (section === "INTIMATION" || l.advance));
+    const plan = withLogin(planReport({ title: "", intimations: raw("INTIMATION"), advance: raw("ADVANCE") }, rep.reportDate, 2, match, covered));
+    for (const row of plan) {
+      if (!row.employeeId) continue;
+      const advance = row.section === "ADVANCE";
+      for (const l of row.leave) {
+        const same = made.find((m) => m.employeeId === row.employeeId && m.type === l.type && m.from === l.from && m.to === l.to);
+        if (same) {
+          same.reports = [...new Set([...same.reports, rep.reportDate])].sort();
+          continue;
+        }
+        let from = [rep.reportDate];
+        if (advance) {
+          const inside = made.filter((m) => m.employeeId === row.employeeId && !m.advance && m.from >= l.from && m.to <= l.to);
+          from = [...new Set([...from, ...inside.flatMap((m) => m.reports)])].sort();
+          made = made.filter((m) => !inside.includes(m));
+        }
+        const nil = (x: string) => (x && !/^nil$/i.test(x) ? x : null);
+        made.push({ employeeId: row.employeeId, name: row.matchedName ?? row.name, advance, ...l, kind: advance ? ADVANCE_KIND : row.raw.type || null, reason: [nil(row.reason), nil(row.replacement) ? `Replacement: ${row.replacement}` : null].filter(Boolean).join(" · ") || null, reports: from });
+      }
+      for (const m of row.mentions)
+        for (const l of made) if (l.employeeId === row.employeeId && l.from <= m.from && l.to >= m.to && !l.reports.includes(rep.reportDate)) l.reports = [...l.reports, rep.reportDate].sort();
+    }
+  }
+  return made;
+}
+
 /**
- * One-off and safe to repeat: leave recorded from earlier Intimation Report
- * uploads gets the section rule — "Advance Leave application received" =
- * planned (no cut), "Intimation" = unplanned (cut). Leave HR changed by hand
- * is left alone. Runs at server start.
+ * Once per company (29 Dec 2026): leave recorded from earlier report uploads is
+ * worked out again from the stored rows, because some of it was wrong — "form
+ * filled on" dates taken as leave days, and leave put on a person with a similar
+ * name. Leave HR added or changed by hand, and the leave form, are not touched.
  */
-export async function applySectionRuleToReportLeaves(): Promise<{ planned: number; unplanned: number }> {
-  const base = { source: "REPORT", editedInApp: false, type: { in: ["PLANNED", "EMERGENCY"] } };
-  const planned = await prisma.misLeave.updateMany({ where: { ...base, leaveKind: ADVANCE_KIND, type: "EMERGENCY" }, data: { type: "PLANNED" } });
-  const unplanned = await prisma.misLeave.updateMany({ where: { ...base, OR: [{ leaveKind: null }, { NOT: { leaveKind: ADVANCE_KIND } }], type: "PLANNED" }, data: { type: "EMERGENCY" } });
-  return { planned: planned.count, unplanned: unplanned.count };
+export async function rebuildReportLeaves(): Promise<number> {
+  const companies = await prisma.misIntimationReport.findMany({ select: { companyId: true }, distinct: ["companyId"] });
+  let done = 0;
+  for (const { companyId } of companies) {
+    if (await prisma.auditLog.findFirst({ where: { companyId, action: REBUILT }, select: { id: true } })) continue;
+    const [reports, leaves, match] = await Promise.all([
+      prisma.misIntimationReport.findMany({ where: { companyId }, select: { reportDate: true, rows: true, uploadedById: true } }),
+      prisma.misLeave.findMany({ where: { companyId } }),
+      reportMatcher(companyId),
+    ]);
+    const auto = leaves.filter((l) => l.source === "REPORT" && !l.editedInApp);
+    const kept = leaves.filter((l) => !auto.includes(l));
+    const other = kept.filter((l) => l.status === "APPROVED" && l.employeeId && l.type !== "PRESENT").map((l) => ({ employeeId: l.employeeId!, from: isoOf(l.fromDate), to: isoOf(l.toDate) }));
+    const made = leavesFromReports(reports.map((r) => ({ reportDate: isoOf(r.reportDate), rows: (r.rows as unknown as PlannedRow[]) ?? [] })), match, other);
+    const taken = new Set(kept.map((l) => l.formKey).filter(Boolean));
+    const data = made
+      .filter((l) => !taken.has(keyOf(l.employeeId, l)))
+      .map((l) => ({
+        companyId, employeeId: l.employeeId, personName: l.name, fromDate: dv(l.from), toDate: dv(l.to), type: l.type, status: "APPROVED", leaveKind: l.kind, reason: l.reason,
+        submittedAt: new Date(`${l.submitted}T12:00:00+05:30`), source: "REPORT", formKey: keyOf(l.employeeId, l), editedInApp: false, raw: { reports: l.reports } as Prisma.InputJsonValue,
+      }));
+    await prisma.$transaction([
+      prisma.misLeave.deleteMany({ where: { id: { in: auto.map((l) => l.id) } } }),
+      prisma.misLeave.createMany({ data }),
+      prisma.auditLog.create({ data: { companyId, employeeId: reports[0]?.uploadedById ?? null, action: REBUILT, metadata: { before: auto.length, after: data.length } } }),
+    ]);
+    done++;
+  }
+  return done;
 }

@@ -382,6 +382,27 @@ const STATEMENTS: { migration: string; sql: string }[] = [
 )` },
   { migration: "20261228120000_salary", sql: `CREATE UNIQUE INDEX IF NOT EXISTS "SalaryEntry_companyId_personId_month_key" ON "SalaryEntry"("companyId", "personId", "month")` },
   { migration: "20261228120000_salary", sql: `CREATE INDEX IF NOT EXISTS "SalaryEntry_companyId_month_idx" ON "SalaryEntry"("companyId", "month")` },
+  // Payroll rules: late circles, advances, off-MIS (29 Dec 2026).
+  { migration: "20261229120000_payroll_rules", sql: `ALTER TABLE "Employee" ADD COLUMN IF NOT EXISTS "misExempt" BOOLEAN NOT NULL DEFAULT false` },
+  { migration: "20261229120000_payroll_rules", sql: `ALTER TABLE "SalaryPerson" ADD COLUMN IF NOT EXISTS "aliases" TEXT` },
+  { migration: "20261229120000_payroll_rules", sql: `ALTER TABLE "SalaryPerson" ADD COLUMN IF NOT EXISTS "shift" TEXT` },
+  { migration: "20261229120000_payroll_rules", sql: `ALTER TABLE "SalaryPerson" ADD COLUMN IF NOT EXISTS "firm" TEXT` },
+  { migration: "20261229120000_payroll_rules", sql: `ALTER TABLE "SalaryPerson" ADD COLUMN IF NOT EXISTS "contract" BOOLEAN NOT NULL DEFAULT false` },
+  { migration: "20261229120000_payroll_rules", sql: `ALTER TABLE "SalaryEntry" ADD COLUMN IF NOT EXISTS "freeLeave" DOUBLE PRECISION, ADD COLUMN IF NOT EXISTS "smallCircles" DOUBLE PRECISION, ADD COLUMN IF NOT EXISTS "bigCircles" DOUBLE PRECISION, ADD COLUMN IF NOT EXISTS "cfSmall" DOUBLE PRECISION, ADD COLUMN IF NOT EXISTS "cfBig" DOUBLE PRECISION, ADD COLUMN IF NOT EXISTS "adjSmall" DOUBLE PRECISION, ADD COLUMN IF NOT EXISTS "adjBig" DOUBLE PRECISION, ADD COLUMN IF NOT EXISTS "earlyComing" DOUBLE PRECISION, ADD COLUMN IF NOT EXISTS "cfEarly" DOUBLE PRECISION, ADD COLUMN IF NOT EXISTS "earlyLeaving" DOUBLE PRECISION, ADD COLUMN IF NOT EXISTS "cfLeave" DOUBLE PRECISION, ADD COLUMN IF NOT EXISTS "fromBalance" DOUBLE PRECISION` },
+  { migration: "20261229120000_payroll_rules", sql: `CREATE TABLE IF NOT EXISTS "SalaryAdvance" (
+  "id" TEXT NOT NULL,
+  "companyId" TEXT NOT NULL,
+  "personId" TEXT NOT NULL,
+  "amount" DOUBLE PRECISION NOT NULL,
+  "monthly" DOUBLE PRECISION NOT NULL,
+  "startMonth" TEXT NOT NULL,
+  "department" TEXT,
+  "approvedBy" TEXT,
+  "note" TEXT,
+  "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  CONSTRAINT "SalaryAdvance_pkey" PRIMARY KEY ("id")
+)` },
+  { migration: "20261229120000_payroll_rules", sql: `CREATE INDEX IF NOT EXISTS "SalaryAdvance_companyId_personId_idx" ON "SalaryAdvance"("companyId", "personId")` },
 ];
 
 export async function ensureSchema(): Promise<void> {

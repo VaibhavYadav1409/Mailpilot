@@ -1,13 +1,7 @@
 /**
- * Salary page (Dec 2026): each person's salary for a month after the days cut.
- *
- *   leave + absent days (Attendance)  −  paid leave   = attendance days cut
- *   every 5 red circles (MIS)                         = 1 MIS day cut
- *   + other days (e.g. held from last month)
- *   = days to cut — HR can type a different number for anyone
- *   salary to pay = salary − salary / 30 × days − NPS − advance
- *
- * Paid leave starts as the planned leave of the month and can be edited.
+ * Payroll page (Dec 2026): attendance, MIS, late circles, advances and the
+ * salary to pay, one line per person for a month. The sums are in
+ * payrollRules.ts; attendance is from attendance.ts, MIS from misCircle.ts.
  * Salaries live only in the database: typed on the page or read from the
  * salary Excel. Never put real names or salaries in this repository.
  */
@@ -17,7 +11,9 @@ import { readXlsx, XlsxError } from "../lib/xlsxRead";
 import { attendanceBook } from "./attendance";
 import { circleBook } from "./misCircle";
 import { editDistance, matchPersonByName } from "./misEmail";
-import { staffSummaryData, summaryBook } from "./staffSummary";
+import { OUTSIDE } from "./misLeave";
+import { advanceFor, circlesFor, computeSalary, daysInMonth, PAYROLL_RULES, previousMonth, r2, type SalaryInput } from "./payrollRules";
+import { staffSummaryData } from "./staffSummary";
 
 export class SalaryError extends Error {
   constructor(
@@ -28,38 +24,7 @@ export class SalaryError extends Error {
   }
 }
 
-/** One day's salary = monthly salary ÷ 30, in every month (as on the company's salary sheet). */
-export const DAYS_IN_SALARY_MONTH = 30;
-
-// ---------------------------------------------------------------------------
-// The sum (pure)
-// ---------------------------------------------------------------------------
-
-export interface SalaryInput {
-  salary: number | null;
-  planned: number;
-  unplanned: number;
-  absent: number;
-  misDays: number;
-  paidLeave: number | null;
-  otherDays: number | null;
-  daysCut: number | null;
-  nps: number | null;
-  advance: number | null;
-}
-
-const r2 = (n: number) => Math.round(n * 100) / 100;
-
-export function computeSalary(i: SalaryInput) {
-  const leaveDays = i.planned + i.unplanned + i.absent;
-  const paidLeave = i.paidLeave ?? i.planned;
-  const attendanceDays = r2(Math.max(0, leaveDays - paidLeave));
-  const autoDays = r2(attendanceDays + i.misDays + (i.otherDays ?? 0));
-  const daysCut = i.daysCut ?? autoDays;
-  const cutAmount = i.salary === null ? null : Math.min(i.salary, Math.round((i.salary / DAYS_IN_SALARY_MONTH) * daysCut));
-  const net = i.salary === null || cutAmount === null ? null : Math.round(i.salary - cutAmount - (i.nps ?? 0) - (i.advance ?? 0));
-  return { leaveDays, paidLeave, attendanceDays, autoDays, daysCut, cutAmount, net };
-}
+const monthName = (month: string, style: "long" | "short" = "long") => new Date(`${month}-01T00:00:00Z`).toLocaleDateString("en-GB", { month: style, timeZone: "UTC" });
 
 // ---------------------------------------------------------------------------
 // The month
@@ -76,54 +41,78 @@ async function salaryData(companyId: string, monthParam?: string, now = new Date
   const data = await staffSummaryData(companyId, monthParam, now);
   const { att, mis, summary } = data;
   const month = summary.month;
-  const [people, entries] = await Promise.all([
+  const monthDays = daysInMonth(month);
+  const [people, entries, advances, offMis] = await Promise.all([
     prisma.salaryPerson.findMany({ where: { companyId } }),
-    // Salary and NPS carry forward, so earlier months are needed too.
+    // Salary, NPS, circles and advances carry forward, so earlier months are needed too.
     prisma.salaryEntry.findMany({ where: { companyId, month: { lte: month } }, orderBy: { month: "asc" } }),
+    prisma.salaryAdvance.findMany({ where: { companyId }, orderBy: { startMonth: "asc" } }),
+    prisma.employee.findMany({ where: { companyId, misExempt: true }, select: { id: true } }),
   ]);
-  const mine = new Map<string, (typeof entries)[number]>();
-  const salaryOf = new Map<string, number>();
-  const npsOf = new Map<string, number>();
-  for (const e of entries) {
-    if (e.salary !== null) salaryOf.set(e.personId, e.salary);
-    if (e.nps !== null) npsOf.set(e.personId, e.nps);
-    if (e.month === month) mine.set(e.personId, e);
-  }
+  const exempt = new Set(offMis.map((e) => e.id));
+  const entriesOf = new Map<string, typeof entries>();
+  for (const e of entries) entriesOf.set(e.personId, [...(entriesOf.get(e.personId) ?? []), e]);
   const personOf = new Map(people.filter((p) => p.employeeId).map((p) => [p.employeeId!, p]));
-  const attBy = new Map(att.rows.map((r) => [r.employeeId, r]));
+  const attBy = new Map([...att.rows, ...att.outside].map((r) => [r.employeeId, r]));
   const misBy = new Map(mis.rows.map((r) => [r.employeeId, r]));
+  const sumBy = new Map(summary.rows.map((r) => [r.employeeId, r]));
 
-  const build = (personId: string | null, employeeId: string | null, name: string, s: (typeof summary.rows)[number] | null) => {
-    const e = personId ? mine.get(personId) : undefined;
+  const build = (person: (typeof people)[number] | null, employeeId: string | null, name: string) => {
+    const mine = person ? (entriesOf.get(person.id) ?? []) : [];
+    const e = mine.find((x) => x.month === month);
+    const last = (f: "salary" | "nps") => mine.reduce<number | null>((v, x) => x[f] ?? v, null);
+    // Contractual people are not on the Intimation Report, so nothing is known about their days.
+    const a = person?.contract ? undefined : attBy.get(employeeId ?? `${OUTSIDE}${person?.id}`);
+    const m = employeeId ? misBy.get(employeeId) : undefined;
+    const s = employeeId ? sumBy.get(employeeId) : undefined;
+    const circles = circlesFor(mine, month);
+    const myAdvances = person ? advances.filter((x) => x.personId === person.id) : [];
+    const advance = advanceFor(myAdvances, mine, month);
     const input: SalaryInput = {
-      salary: (personId ? salaryOf.get(personId) : undefined) ?? null,
-      planned: s?.attendance?.plannedLeave ?? 0,
-      unplanned: s?.attendance?.unplannedLeave ?? 0,
-      absent: s?.attendance?.absent ?? 0,
-      misDays: s?.salary.misDays ?? 0,
+      salary: last("salary"),
+      monthDays,
+      paidAuto: a?.summary.plannedLeave ?? 0,
+      unpaidLeave: a?.summary.unplannedLeave ?? 0,
+      absent: a?.summary.absent ?? 0,
+      halfDays: a?.summary.halfDay ?? 0,
+      weeklyOffs: a?.weeklyOffCut.length ?? 0,
+      misDays: s?.mis?.deductionDays ?? 0,
+      smallDays: circles.small.days,
+      bigDays: circles.big.days,
       paidLeave: e?.paidLeave ?? null,
+      freeLeave: e?.freeLeave ?? null,
+      fromBalance: e?.fromBalance ?? null,
       otherDays: e?.otherDays ?? null,
       daysCut: e?.daysCut ?? null,
-      nps: (personId ? npsOf.get(personId) : undefined) ?? null,
-      advance: e?.advance ?? null,
+      nps: last("nps"),
+      advance: advance.deduct,
     };
-    const a = employeeId ? attBy.get(employeeId) : undefined;
-    const m = employeeId ? misBy.get(employeeId) : undefined;
     return {
-      personId,
+      personId: person?.id ?? null,
       employeeId,
       name,
+      contract: person?.contract ?? false,
+      aliases: person?.aliases ?? null,
+      shift: person?.shift ?? null,
+      firm: person?.firm ?? null,
       ...input,
-      present: s?.attendance?.present ?? null,
-      late: s?.attendance?.late ?? 0,
-      halfDay: s?.attendance?.halfDay ?? 0,
-      noReport: s?.attendance?.noReport ?? 0,
+      present: a?.summary.present ?? null,
+      late: a?.summary.late ?? 0,
+      wfh: a?.summary.wfh ?? 0,
+      attendancePct: a?.summary.pct ?? null,
+      noReport: a?.summary.noReport ?? 0,
       toCheck: a?.summary.toCheck ?? 0,
+      weeklyOffDates: a?.weeklyOffCut ?? [],
+      offMis: !!employeeId && exempt.has(employeeId),
       hasMis: !!s?.mis,
       misComplete: s?.mis?.complete ?? 0,
       redCircles: s?.mis?.redCircles ?? 0,
+      misNotChecked: s?.mis?.notChecked ?? 0,
+      circles,
+      earlyLeaving: e?.earlyLeaving ?? null,
+      typed: { cfSmall: e?.cfSmall ?? null, cfBig: e?.cfBig ?? null, smallCircles: e?.smallCircles ?? null, bigCircles: e?.bigCircles ?? null, adjSmall: e?.adjSmall ?? null, adjBig: e?.adjBig ?? null, earlyComing: e?.earlyComing ?? null, cfEarly: e?.cfEarly ?? null, cfLeave: e?.cfLeave ?? null, advance: e?.advance ?? null },
+      advanceLedger: { ...advance, items: myAdvances.map((x) => ({ id: x.id, amount: x.amount, monthly: x.monthly, startMonth: x.startMonth, department: x.department, approvedBy: x.approvedBy, note: x.note })) },
       note: e?.note ?? null,
-      edited: { paidLeave: input.paidLeave !== null, daysCut: input.daysCut !== null },
       result: computeSalary(input),
       /** Day by day: attendance code + note, MIS code. */
       cells: a
@@ -140,41 +129,51 @@ async function salaryData(companyId: string, monthParam?: string, now = new Date
   const hidden: { personId: string; name: string }[] = [];
   const rows: ReturnType<typeof build>[] = [];
   const seen = new Set<string>();
-  for (const s of summary.rows) {
-    seen.add(s.employeeId);
-    const p = personOf.get(s.employeeId);
-    if (p?.hidden) hidden.push({ personId: p.id, name: s.name });
-    else rows.push(build(p?.id ?? null, s.employeeId, s.name, s));
+  // Everyone with attendance or MIS, then payroll people who are only on this page.
+  for (const r of [...att.rows, ...mis.rows]) {
+    if (seen.has(r.employeeId)) continue;
+    seen.add(r.employeeId);
+    const p = personOf.get(r.employeeId) ?? null;
+    if (p?.hidden) hidden.push({ personId: p.id, name: r.name });
+    else rows.push(build(p, r.employeeId, r.name));
   }
-  // People on the salary list who are not on the Staff Summary (not in MailPilot, or suspended).
   for (const p of people) {
     if (p.employeeId && seen.has(p.employeeId)) continue;
     if (p.hidden) hidden.push({ personId: p.id, name: p.name });
-    else rows.push(build(p.id, p.employeeId, p.name, null));
+    else rows.push(build(p, p.employeeId, p.name));
   }
-  rows.sort((x, y) => x.name.localeCompare(y.name));
+  rows.sort((x, y) => Number(x.contract) - Number(y.contract) || x.name.localeCompare(y.name));
   hidden.sort((x, y) => x.name.localeCompare(y.name));
 
-  const sum = (f: (r: (typeof rows)[number]) => number | null) => rows.reduce((n, r) => n + (f(r) ?? 0), 0);
+  const sum = (f: (r: (typeof rows)[number]) => number | null) => r2(rows.reduce((n, r) => n + (f(r) ?? 0), 0));
+  const paidRows = (f: (r: (typeof rows)[number]) => number | null) => sum((r) => (r.salary === null ? 0 : f(r)));
   const salary = {
     month,
     title: summary.title,
     today: summary.today,
     isRunning: summary.today.slice(0, 7) === month,
-    dayDivisor: DAYS_IN_SALARY_MONTH,
+    dayDivisor: monthDays,
+    /** The sheet counts last month's late circles in this month's salary. */
+    circleMonth: monthName(previousMonth(month)),
     rows,
     hidden,
+    rules: PAYROLL_RULES,
     missingReports: summary.missingReports,
+    openHolidays: att.openHolidays,
+    unmatched: [...new Set(att.unmatched.map((u) => u.name))],
     misStatus: summary.misStatus,
     totals: {
       people: rows.length,
-      withoutSalary: rows.filter((r) => r.salary === null).length,
+      presentToday: summary.totals.presentToday,
+      notPresentToday: summary.totals.notPresentToday,
+      redCircles: summary.totals.redCircles,
+      withoutSalary: rows.filter((r) => r.salary === null && !r.contract).length,
       salary: sum((r) => r.salary),
-      daysCut: r2(sum((r) => r.result.daysCut)),
-      paidLeave: r2(sum((r) => r.result.paidLeave)),
+      daysCut: sum((r) => r.result.daysCut),
+      paidLeave: sum((r) => r.result.paidLeave),
       cutAmount: sum((r) => r.result.cutAmount),
-      nps: sum((r) => (r.salary === null ? 0 : r.nps)),
-      advance: sum((r) => (r.salary === null ? 0 : r.advance)),
+      nps: paidRows((r) => r.nps),
+      advance: paidRows((r) => r.advance),
       net: sum((r) => r.result.net),
     },
   };
@@ -189,15 +188,8 @@ export interface PersonKey {
   personId?: string | null;
   employeeId?: string | null;
 }
-export interface EntryPatch {
-  salary?: number | null;
-  nps?: number | null;
-  paidLeave?: number | null;
-  otherDays?: number | null;
-  daysCut?: number | null;
-  advance?: number | null;
-  note?: string | null;
-}
+export const NUMBER_FIELDS = ["salary", "nps", "advance", "paidLeave", "freeLeave", "fromBalance", "otherDays", "daysCut", "smallCircles", "bigCircles", "cfSmall", "cfBig", "adjSmall", "adjBig", "earlyComing", "cfEarly", "earlyLeaving", "cfLeave"] as const;
+export type EntryPatch = Partial<Record<(typeof NUMBER_FIELDS)[number], number | null>> & { note?: string | null };
 
 /** The salary-list record for a person (made the first time an employee is edited). */
 async function findOrAddPerson(companyId: string, key: PersonKey) {
@@ -242,6 +234,43 @@ export async function setSalaryHidden(companyId: string, key: PersonKey, hidden:
   await prisma.salaryPerson.update({ where: { id: p.id }, data: { hidden } });
 }
 
+/** Other names on the report, office time and paying company. */
+export async function savePersonInfo(companyId: string, key: PersonKey, info: { aliases?: string | null; shift?: string | null; firm?: string | null }) {
+  const p = await findOrAddPerson(companyId, key);
+  const clean = (v: string | null | undefined) => (v === undefined ? undefined : v?.replace(/\s+/g, " ").trim().slice(0, 300) || null);
+  await prisma.salaryPerson.update({ where: { id: p.id }, data: { aliases: clean(info.aliases), shift: clean(info.shift), firm: clean(info.firm) } });
+}
+
+/** Take someone off MIS (no checks, circles or MIS emails), or put them back. Attendance and salary stay. */
+export async function setMisNeeded(companyId: string, actorId: string, employeeId: string, needed: boolean) {
+  const { count } = await prisma.employee.updateMany({ where: { id: employeeId, companyId }, data: { misExempt: !needed } });
+  if (!count) throw new SalaryError(404, "Person not found.");
+  await prisma.auditLog.create({ data: { companyId, employeeId: actorId, action: "MIS_NEEDED_CHANGED", metadata: { employeeId, needed } } });
+}
+
+export async function addAdvance(companyId: string, actorId: string, key: PersonKey, a: { amount: number; monthly: number; startMonth: string; department?: string | null; approvedBy?: string | null; note?: string | null }) {
+  if (!MONTH.test(a.startMonth)) throw new SalaryError(400, "Choose the first month of the deduction.");
+  if (a.amount <= 0 || a.monthly <= 0) throw new SalaryError(400, "Type the advance amount and the monthly deduction.");
+  const p = await findOrAddPerson(companyId, key);
+  await prisma.salaryAdvance.create({ data: { companyId, personId: p.id, amount: a.amount, monthly: Math.min(a.monthly, a.amount), startMonth: a.startMonth, department: a.department?.trim() || null, approvedBy: a.approvedBy?.trim() || null, note: a.note?.trim() || null } });
+  await prisma.auditLog.create({ data: { companyId, employeeId: actorId, action: "SALARY_ADVANCE_ADDED", metadata: { personId: p.id, name: p.name, startMonth: a.startMonth } } });
+}
+
+export async function removeAdvance(companyId: string, actorId: string, id: string) {
+  const { count } = await prisma.salaryAdvance.deleteMany({ where: { id, companyId } });
+  if (!count) throw new SalaryError(404, "Advance not found.");
+  await prisma.auditLog.create({ data: { companyId, employeeId: actorId, action: "SALARY_ADVANCE_REMOVED", metadata: { id } } });
+}
+
+/** Empty "Other days" for everyone in a month. */
+export async function clearOtherDays(companyId: string, actorId: string, month: string) {
+  if (!MONTH.test(month)) throw new SalaryError(400, "Invalid month — use YYYY-MM.");
+  const had = await prisma.salaryEntry.findMany({ where: { companyId, month, otherDays: { gt: 0 } }, select: { personId: true, otherDays: true } });
+  await prisma.salaryEntry.updateMany({ where: { companyId, month }, data: { otherDays: null, updatedById: actorId } });
+  // Kept in the log, so the old numbers can be looked up.
+  await prisma.auditLog.create({ data: { companyId, employeeId: actorId, action: "SALARY_OTHER_DAYS_CLEARED", metadata: { month, had } } });
+}
+
 export async function addSalaryPerson(companyId: string, rawName: string) {
   const name = rawName.replace(/\s+/g, " ").trim().slice(0, 120);
   if (!name) throw new SalaryError(400, "Type the person's name.");
@@ -264,11 +293,28 @@ export interface SalaryFileRow {
   /** Advance deducted on that sheet (shown only — not deducted again). */
   advance: number | null;
   remarks: string | null;
+  firm: string | null;
+  leaveBalance: number | null;
+  /** "Balance-8000" written beside the advance. */
+  advanceLeft: number | null;
+}
+export interface FileCircles {
+  name: string;
+  shift: string | null;
+  /** The sheet's own month, and what it carries to the next. */
+  now: { small: number; big: number; earlyComing: number; earlyLeaving: number };
+  next: { small: number; big: number; earlyComing: number };
+  /** The month before, and what that one brought in. */
+  before: { small: number; big: number; earlyComing: number; earlyLeaving: number };
+  beforeCf: { small: number; big: number; earlyComing: number };
 }
 export interface SalaryFile {
   /** Month in the sheet's title, if written there. */
   month: string | null;
   rows: SalaryFileRow[];
+  circles: FileCircles[];
+  /** "Contractual and Other" tab: name + what is written beside it. */
+  others: { name: string; note: string | null }[];
 }
 
 const MONTHS = ["january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december"];
@@ -296,6 +342,9 @@ export function parseSalaryFile(buf: Buffer): SalaryFile {
       const npsCol = find(/\bnps\b/);
       const holdCol = find(/^hold$/);
       const advCol = find(/^(avd|adv|advance)\b.*deduct/);
+      const firmCol = find(/^company name$/);
+      const balanceCol = find(/^balance leaves?$/);
+      const pendingCol = find(/^pending adv/);
       const remarkCols = head.flatMap((h, i) => (/remarks?/.test(h) ? [i] : []));
       const rows: SalaryFileRow[] = [];
       for (let i = r + 1; i < sh.rows.length; i++) {
@@ -315,15 +364,54 @@ export function parseSalaryFile(buf: Buffer): SalaryFile {
           hold: pos(holdCol),
           advance: pos(advCol),
           remarks: remarkCols.map((c) => (row[c] ?? "").trim()).filter(Boolean).join(" · ") || null,
+          firm: (firmCol < 0 ? "" : (row[firmCol] ?? "")).trim() || null,
+          leaveBalance: balanceCol < 0 || num(row[balanceCol]) === null ? null : r2(Math.max(0, num(row[balanceCol])!)),
+          advanceLeft: pendingCol < 0 ? null : num(/balance\s*[-:–]?\s*(?:rs\.?\s*)?([\d,]+)/i.exec(row[pendingCol] ?? "")?.[1]),
         });
       }
       if (!rows.length) continue;
       const title = sh.rows.slice(0, r + 1).flat().join(" ").toLowerCase();
       const m = new RegExp(`\\b(${MONTHS.join("|")})\\b[^0-9a-z]{0,6}(20\\d{2})\\b`).exec(title);
-      return { month: m ? `${m[2]}-${String(MONTHS.indexOf(m[1]) + 1).padStart(2, "0")}` : null, rows };
+      return { month: m ? `${m[2]}-${String(MONTHS.indexOf(m[1]) + 1).padStart(2, "0")}` : null, rows, circles: readCircles(sheets), others: readOthers(sheets) };
     }
   }
   throw new SalaryError(400, 'No salary table found. The sheet needs a "Staff Name" column and a "Monthly Salary Amount" column.');
+}
+
+type Sheets = ReturnType<typeof readXlsx>;
+
+/** The Circle Report tab: blocks of BC | SC | ED | EC columns — this month, last month, brought in, …, carried out. */
+function readCircles(sheets: Sheets): FileCircles[] {
+  for (const sh of sheets) {
+    for (let r = 0; r < Math.min(sh.rows.length, 10); r++) {
+      const head = (sh.rows[r] ?? []).map(norm);
+      const nameCol = head.findIndex((h) => /^(staff|employee) name$/.test(h));
+      const blocks = head.flatMap((h, i) => (h === "bc" && head[i + 1] === "sc" && head[i + 2] === "ed" && head[i + 3] === "ec" ? [i] : []));
+      // This month, last month, brought in, waiver, total, carried out.
+      if (nameCol < 0 || blocks.length < 4) continue;
+      const above = (sh.rows[r - 1] ?? []).map(norm);
+      const out = blocks[blocks.length - 1];
+      if (!/c\/f/.test(above[out] ?? "")) continue;
+      const shiftCol = head.findIndex((h) => h === "timing");
+      const at = (row: (string | undefined)[], c: number) => Math.max(0, num(row[c]) ?? 0);
+      const block = (row: (string | undefined)[], c: number) => ({ big: at(row, c), small: at(row, c + 1), earlyLeaving: at(row, c + 2), earlyComing: at(row, c + 3) });
+      return sh.rows.slice(r + 1).flatMap((row) => {
+        const name = (row?.[nameCol] ?? "").replace(/\s+/g, " ").trim();
+        if (!name || num(row[out]) === null) return [];
+        return [{ name, shift: (shiftCol < 0 ? "" : (row[shiftCol] ?? "")).replace(/\s+/g, " ").trim() || null, now: block(row, blocks[0]), next: block(row, out), before: block(row, blocks[1]), beforeCf: block(row, blocks[2]) }];
+      });
+    }
+  }
+  return [];
+}
+
+function readOthers(sheets: Sheets): SalaryFile["others"] {
+  const sh = sheets.find((x) => /contract/i.test(x.name));
+  if (!sh) return [];
+  return sh.rows.slice(1).flatMap((row) => {
+    const name = (row?.[0] ?? "").replace(/\s+/g, " ").trim();
+    return name ? [{ name, note: [row[1], row[2] ? `Salary by: ${row[2]}` : null].map((x) => (x ?? "").trim()).filter(Boolean).join(" · ") || null }] : [];
+  });
 }
 
 /** Who each row is in MailPilot. `check` = a guess from a similar name. Nobody is used twice. */
@@ -365,12 +453,36 @@ export async function previewSalaryFile(companyId: string, month: string, buf: B
   const file = parseSalaryFile(buf);
   const staff = await salaryStaff(companyId);
   const links = linkSalaryRows(file.rows, staff);
+  // Last month's sheet: its own circles are counted now, with what it carries over.
+  // This month's sheet: the "previous month" circles it already counts.
+  const isLast = file.month === previousMonth(month);
+  const isThis = file.month === month;
+  // People taken off the payroll stay off, unless ticked again.
+  const off = await prisma.salaryPerson.findMany({ where: { companyId, hidden: true }, select: { employeeId: true, name: true } });
+  const isOff = (employeeId: string | null, name: string) => off.some((p) => (employeeId ? p.employeeId === employeeId : !p.employeeId && norm(p.name) === norm(name)));
+  const asStaff = file.circles.map((c, i) => ({ employeeId: String(i), name: c.name, email: "" }));
   return {
     fileMonth: file.month,
-    /** Held days belong to the month after the sheet. */
-    useHold: file.month !== null && file.month < month,
+    /** Held days, leave balance and circles are only right for the month after the sheet (circles: or its own month). */
+    useHold: isLast,
+    circlesFrom: file.circles.length && (isLast || isThis) ? monthName(previousMonth(month)) : null,
     staff: staff.map((s) => ({ employeeId: s.employeeId, name: s.name })),
-    rows: file.rows.map((r, i) => ({ ...r, ...links[i], include: !/abscond|\bleft\b|resigned/i.test(r.remarks ?? "") })),
+    rows: file.rows.map((r, i) => {
+      const hit = /\(/.test(r.name) ? null : matchPersonByName(asStaff, r.name);
+      const c = hit ? file.circles[Number(hit.employeeId)] : null;
+      const cur = c && (isLast ? c.now : isThis ? c.before : null);
+      const cf = c && (isLast ? c.next : isThis ? c.beforeCf : null);
+      return {
+        ...r,
+        ...links[i],
+        shift: c?.shift ?? null,
+        leaveBalance: isLast ? r.leaveBalance : null,
+        circles: cur && cf ? { smallCircles: cur.small, bigCircles: cur.big, earlyComing: cur.earlyComing, earlyLeaving: cur.earlyLeaving, cfSmall: cf.small, cfBig: cf.big, cfEarly: cf.earlyComing } : null,
+        include: !/abscond|\bleft\b|resigned/i.test(r.remarks ?? "") && !isOff(links[i].employeeId, r.name),
+      };
+    }),
+    // People on "Contractual and Other" who are not staff and not on the salary table.
+    others: file.others.filter((o) => !matchPersonByName(staff, o.name) && !file.rows.some((r) => norm(r.name) === norm(o.name)) && !isOff(null, o.name)),
   };
 }
 
@@ -380,50 +492,108 @@ export interface SalaryImportRow {
   salary: number;
   nps: number | null;
   otherDays: number | null;
+  shift?: string | null;
+  firm?: string | null;
+  leaveBalance?: number | null;
+  circles?: { smallCircles: number; bigCircles: number; earlyComing: number; earlyLeaving: number; cfSmall: number; cfBig: number; cfEarly: number } | null;
+  advanceLeft?: number | null;
+  advanceMonthly?: number | null;
 }
 
-export async function applySalaryImport(companyId: string, actorId: string, month: string, rows: SalaryImportRow[]) {
+export async function applySalaryImport(companyId: string, actorId: string, month: string, rows: SalaryImportRow[], others: { name: string; note: string | null }[] = []) {
   if (!MONTH.test(month)) throw new SalaryError(400, "Invalid month — use YYYY-MM.");
   const linked = rows.map((r) => r.employeeId).filter((x): x is string => !!x);
   if (new Set(linked).size !== linked.length) throw new SalaryError(400, "Two rows are linked to the same person. Choose a different person for one of them.");
+  const staff = await salaryStaff(companyId);
+  const byName = async (raw: string) => {
+    const name = raw.replace(/\s+/g, " ").trim();
+    return (await prisma.salaryPerson.findFirst({ where: { companyId, employeeId: null, name: { equals: name, mode: "insensitive" } } })) ?? (await prisma.salaryPerson.create({ data: { companyId, name } }));
+  };
   for (const r of rows) {
-    let personId: string;
-    if (r.employeeId) personId = (await findOrAddPerson(companyId, { employeeId: r.employeeId })).id;
-    else {
-      const name = r.name.replace(/\s+/g, " ").trim();
-      const had = await prisma.salaryPerson.findFirst({ where: { companyId, employeeId: null, name: { equals: name, mode: "insensitive" } } });
-      personId = (had ?? (await prisma.salaryPerson.create({ data: { companyId, name } }))).id;
-    }
-    await prisma.salaryPerson.update({ where: { id: personId }, data: { hidden: false } });
-    await writeEntry(companyId, actorId, personId, month, {
+    const p = r.employeeId ? await findOrAddPerson(companyId, { employeeId: r.employeeId }) : await byName(r.name);
+    // Linked by hand or by guess: remember the sheet's spelling, so the Intimation Report finds this person too.
+    const names = (p.aliases ?? "").split(",").map((x) => x.trim()).filter(Boolean);
+    if (r.employeeId && matchPersonByName(staff, r.name)?.employeeId !== r.employeeId && !names.some((n) => norm(n) === norm(r.name))) names.push(r.name.replace(/[,\s]+/g, " ").trim());
+    await prisma.salaryPerson.update({ where: { id: p.id }, data: { hidden: false, aliases: names.join(", ") || null, shift: r.shift ?? p.shift, firm: r.firm ?? p.firm } });
+    await writeEntry(companyId, actorId, p.id, month, {
       salary: r.salary,
       nps: r.nps ?? 0,
       // Never wipe days HR already typed when the sheet holds none.
       ...(r.otherDays !== null ? { otherDays: r.otherDays } : {}),
+      ...(r.circles ?? {}),
+      ...(r.leaveBalance != null ? { cfLeave: r.leaveBalance } : {}),
     });
+    if (r.advanceLeft && r.advanceMonthly && !(await prisma.salaryAdvance.findFirst({ where: { companyId, personId: p.id }, select: { id: true } })))
+      await prisma.salaryAdvance.create({ data: { companyId, personId: p.id, amount: r.advanceLeft, monthly: Math.min(r.advanceMonthly, r.advanceLeft), startMonth: month, note: "Balance on the salary sheet" } });
+  }
+  for (const o of others) {
+    const p = await byName(o.name);
+    await prisma.salaryPerson.update({ where: { id: p.id }, data: { contract: true } });
+    if (o.note) await writeEntry(companyId, actorId, p.id, month, { note: o.note });
   }
   await prisma.auditLog.create({ data: { companyId, employeeId: actorId, action: "SALARY_IMPORTED", metadata: { month, people: rows.length } } });
-  return { saved: rows.length };
+  return { saved: rows.length + others.length };
 }
 
 // ---------------------------------------------------------------------------
-// Excel: Salary + Staff Summary + Attendance + MIS tabs
+// Excel: Payroll (everything in one line) + Advances + Rules + Attendance + MIS tabs
 // ---------------------------------------------------------------------------
 
 export async function salaryXlsx(companyId: string, month?: string): Promise<{ name: string; file: Buffer }> {
-  const { att, mis, summary, salary } = await salaryData(companyId, month);
+  const { att, mis, salary } = await salaryData(companyId, month);
   const misTabs = circleBook(mis);
   misTabs.sheets = misTabs.sheets.map((sh) => ({ ...sh, name: sh.name.startsWith("MIS") ? sh.name : `MIS ${sh.name}` }));
-  return {
-    name: `SALARY ${salary.month}.xlsx`,
-    file: buildWorkbook(mergeBooks([salaryBook(salary), summaryBook(summary), attendanceBook(att), misTabs])),
-  };
+  return { name: `PAYROLL ${salary.month}.xlsx`, file: buildWorkbook(mergeBooks([salaryBook(salary), attendanceBook(att), misTabs])) };
 }
 
 export function salaryBook(s: Awaited<ReturnType<typeof getSalaryMonth>>): XlsxBook {
-  const head = ["Name", "Monthly salary", "Present", "Planned leave", "Unplanned leave", "Absent", "Paid leave", "Red circles", "Days cut: attendance", "Days cut: MIS", "Days cut: other", "TOTAL DAYS CUT", "Salary cut", "NPS", "Advance", "SALARY TO PAY", "Note"];
-  const t = s.totals;
+  type Row = (typeof s.rows)[number];
   const v = (x: number | null) => x ?? "";
+  const sum = (f: (r: Row) => number | null) => r2(s.rows.reduce((n, r) => n + (f(r) ?? 0), 0));
+  // [heading, width, style, value, total]
+  const cols: [string, number, number, (r: Row) => string | number, (number | string)?][] = [
+    ["Name", 28, 1, (r) => r.name, "TOTAL"],
+    ["Company", 26, 1, (r) => r.firm ?? ""],
+    ["Office time", 22, 1, (r) => r.shift ?? ""],
+    ["Monthly salary", 12, 5, (r) => r.salary ?? "Not set", s.totals.salary],
+    ["Present", 8, 2, (r) => v(r.present)],
+    ["Late", 6, 2, (r) => r.late],
+    ["Half day", 7, 2, (r) => r.halfDays],
+    ["WFH", 6, 2, (r) => r.wfh],
+    ["Paid leave", 8, 2, (r) => r.result.paidLeave, s.totals.paidLeave],
+    ["Leave (no advance application)", 12, 2, (r) => r.unpaidLeave, sum((r) => r.unpaidLeave)],
+    ["Absent", 8, 2, (r) => r.absent, sum((r) => r.absent)],
+    ["Free leave (company)", 10, 2, (r) => r.result.freeLeave, sum((r) => r.result.freeLeave)],
+    ["From leave balance", 10, 2, (r) => r.result.fromBalance, sum((r) => r.result.fromBalance)],
+    ["Days cut: attendance", 11, 2, (r) => r.result.attendanceDays, sum((r) => r.result.attendanceDays)],
+    ["Days cut: weekly off in leave", 11, 2, (r) => r.weeklyOffs, sum((r) => r.weeklyOffs)],
+    ["MIS complete", 9, 2, (r) => (r.offMis ? "Off MIS" : r.misComplete)],
+    ["MIS red circles", 9, 2, (r) => r.redCircles, sum((r) => r.redCircles)],
+    ["Days cut: MIS", 9, 2, (r) => r.misDays, sum((r) => r.misDays)],
+    ...(["small", "big"] as const).flatMap((k): [string, number, number, (r: Row) => string | number, (number | string)?][] => {
+      const t = k === "small" ? "Small" : "Big";
+      return [
+        [`${t} circles: brought forward`, 10, 2, (r) => r.circles[k].cf],
+        [`${t} circles: ${s.circleMonth}`, 10, 2, (r) => r.circles[k].current],
+        [`${t} circles: removed for early coming`, 11, 2, (r) => r.circles[k].adjusted],
+        [`${t} circles: waived`, 9, 2, (r) => r.circles[k].waived],
+        [`Days cut: ${k} circles`, 9, 2, (r) => r.circles[k].days, sum((r) => r.circles[k].days)],
+        [`${t} circles: carried to next month`, 11, 2, (r) => r.circles[k].next],
+      ];
+    }),
+    ["Early coming (EC)", 9, 2, (r) => r.circles.early.current],
+    ["Early leaving (ED)", 9, 2, (r) => r.earlyLeaving ?? 0],
+    ["Days cut: other", 9, 2, (r) => r.otherDays ?? 0, sum((r) => r.otherDays)],
+    ["TOTAL DAYS CUT", 10, 3, (r) => r.result.daysCut, s.totals.daysCut],
+    ["Salary cut", 11, 5, (r) => v(r.result.cutAmount), s.totals.cutAmount],
+    ["NPS", 9, 5, (r) => r.nps ?? 0, s.totals.nps],
+    ["Advance deducted", 10, 5, (r) => r.advance, s.totals.advance],
+    ["Advance left", 10, 5, (r) => r.advanceLedger.left, sum((r) => r.advanceLedger.left)],
+    ["SALARY TO PAY", 14, 6, (r) => v(r.result.net), s.totals.net],
+    ["Leave balance", 9, 2, (r) => v(r.circles.leaveBalance.next)],
+    ["Note", 44, 8, (r) => [r.daysCut !== null ? `Days cut typed by HR (automatic: ${r.result.autoDays})` : null, r.note].filter(Boolean).join(" · ")],
+  ];
+  const adv = s.rows.flatMap((r) => r.advanceLedger.items.map((i) => ({ r, i })));
   return {
     styles: [
       { bold: true, fill: "1F3A5F", color: "FFFFFF", border: true, align: "center", wrap: true },
@@ -438,38 +608,29 @@ export function salaryBook(s: Awaited<ReturnType<typeof getSalaryMonth>>): XlsxB
     ],
     sheets: [
       {
-        name: "Salary",
+        name: "Payroll",
         rows: [
-          [{ v: `SALARY — ${s.title.toUpperCase()}${s.isRunning ? ` (up to ${s.today}, month not finished)` : ""}`, s: 4 }],
+          [{ v: `PAYROLL — ${s.title.toUpperCase()} (${s.dayDivisor} days)${s.isRunning ? ` — up to ${s.today}, month not finished` : ""}`, s: 4 }],
           [],
-          head.map((h) => ({ v: h, s: 0 })),
-          ...s.rows.map((r) => [
-            { v: r.name, s: 1 },
-            { v: r.salary ?? "Not set", s: 5 },
-            { v: v(r.present), s: 2 },
-            { v: r.planned, s: 2 },
-            { v: r.unplanned, s: 2 },
-            { v: r.absent, s: 2 },
-            { v: r.result.paidLeave, s: 2 },
-            { v: r.redCircles, s: 2 },
-            { v: r.result.attendanceDays, s: 2 },
-            { v: r.misDays, s: 2 },
-            { v: r.otherDays ?? 0, s: 2 },
-            { v: r.result.daysCut, s: r.result.daysCut ? 3 : 2 },
-            { v: v(r.result.cutAmount), s: 5 },
-            { v: r.nps ?? 0, s: 5 },
-            { v: r.advance ?? 0, s: 5 },
-            { v: v(r.result.net), s: 6 },
-            { v: [r.edited.daysCut ? `Days cut typed by HR (automatic: ${r.result.autoDays})` : null, r.note].filter(Boolean).join(" · "), s: 8 },
-          ]),
-          [{ v: "TOTAL", s: 7 }, { v: t.salary, s: 7 }, ...Array.from({ length: 4 }, () => ({ v: "", s: 7 })), { v: t.paidLeave, s: 7 }, ...Array.from({ length: 4 }, () => ({ v: "", s: 7 })), { v: t.daysCut, s: 7 }, { v: t.cutAmount, s: 7 }, { v: t.nps, s: 7 }, { v: t.advance, s: 7 }, { v: t.net, s: 7 }, { v: "", s: 7 }],
-          [],
-          [`Days cut = (planned + unplanned + absent − paid leave) + 1 day for every 5 red circles + other days. One day = monthly salary ÷ ${s.dayDivisor}.`],
+          cols.map((c) => ({ v: c[0], s: 0 })),
+          ...s.rows.map((r) => cols.map((c) => ({ v: c[3](r), s: c[2] }))),
+          cols.map((c) => ({ v: c[4] ?? "", s: 7 })),
         ],
-        colWidths: [28, 13, 9, 9, 11, 8, 8, 8, 12, 10, 10, 11, 12, 10, 11, 14, 44],
+        colWidths: cols.map((c) => c[1]),
         freeze: { row: 3, col: 1 },
         tabColor: "166534",
       },
+      {
+        name: "Advances",
+        rows: [
+          [{ v: "ADVANCE RECOVERY", s: 4 }],
+          [],
+          ["Name", "Advance", "Monthly deduction", "From month", "Department", "Approved by", "Note"].map((x) => ({ v: x, s: 0 })),
+          ...adv.map(({ r, i }) => [{ v: r.name, s: 1 }, { v: i.amount, s: 5 }, { v: i.monthly, s: 5 }, { v: i.startMonth, s: 2 }, { v: i.department ?? "", s: 1 }, { v: i.approvedBy ?? "", s: 1 }, { v: i.note ?? "", s: 8 }]),
+        ],
+        colWidths: [28, 12, 12, 12, 20, 20, 40],
+      },
+      { name: "Payroll rules", rows: [[{ v: "PAYROLL RULES", s: 4 }], [], ...s.rules.map((x, i) => [{ v: `${i + 1}. ${x}` }])], colWidths: [140] },
     ],
   };
 }

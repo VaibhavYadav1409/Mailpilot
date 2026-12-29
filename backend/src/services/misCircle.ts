@@ -385,7 +385,8 @@ export async function getCircleMonth(
       where: {
         companyId,
         ...(opts.employeeId ? { id: opts.employeeId } : {}),
-        status: { not: "SUSPENDED" }, // people who left (suspended) are off the report; their data is kept
+        misExempt: false, // taken off MIS
+      status: { not: "SUSPENDED" }, // people who left (suspended) are off the report; their data is kept
         OR: [
           { NOT: { email: { contains: "@" } } },
           { misSources: { some: {} } },

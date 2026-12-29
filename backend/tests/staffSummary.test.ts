@@ -36,18 +36,16 @@ vi.mock("../src/services/misCircle", () => ({
   })),
 }));
 
-import { getStaffSummary } from "../src/services/staffSummary";
+import { staffSummaryData } from "../src/services/staffSummary";
 
 describe("staff summary", () => {
   it("joins attendance and MIS per person", async () => {
-    const s = await getStaffSummary("c", "2026-12");
+    const s = (await staffSummaryData("c", "2026-12")).summary;
     const a = s.rows.find((r) => r.name === "Anjali")!;
     expect(a.attendance).toMatchObject({ present: 5, late: 1, absent: 1, pct: 83.3, today: "P" });
     expect(a.mis).toMatchObject({ complete: 3, redCircles: 6, deductionDays: 1, leaveOrOff: 1, notChecked: 0, lastDay: "CM" });
-    expect(a.salary).toEqual({ attendanceDays: 1, misDays: 1, totalDays: 2 }); // 1 absent + 1 for MIS
     const n = s.rows.find((r) => r.name === "Naveen Pandit")!;
     expect(n.mis).toMatchObject({ complete: 0, leaveOrOff: 1, notChecked: 5 });
-    expect(n.salary).toEqual({ attendanceDays: 2, misDays: 0, totalDays: 2 }); // 2 unplanned leave days; planned leave not cut
-    expect(s.totals).toMatchObject({ presentToday: 1, notPresentToday: ["Naveen Pandit"], lastDayComplete: 0, lastDayRed: 1, avgAttendancePct: 66.7, redCircles: 6, totalCutDays: 4, attendanceCutDays: 3, peopleWithAnyCut: 2 });
+    expect(s.totals).toMatchObject({ presentToday: 1, notPresentToday: ["Naveen Pandit"], lastDayComplete: 0, lastDayRed: 1, avgAttendancePct: 66.7, redCircles: 6 });
   });
 });

@@ -118,7 +118,7 @@ export async function completeMisConnect(companyId: string, employeeId: string, 
  */
 export async function assertAccountCanOpenFiles(companyId: string, token: string, email: string) {
   const sources = await prisma.misSource.findMany({
-    where: { companyId, driveId: { not: null }, itemId: { not: null }, employee: { status: { not: "SUSPENDED" } } },
+    where: { companyId, driveId: { not: null }, itemId: { not: null }, employee: { misExempt: false, status: { not: "SUSPENDED" } } },
     select: { driveId: true, itemId: true },
     take: 5,
     orderBy: { createdAt: "asc" },
@@ -486,7 +486,7 @@ async function doRun(companyId: string, opts: { sourceId?: string; employeeId?: 
   const sources = await prisma.misSource.findMany({
     where: {
       companyId,
-      employee: { status: { not: "SUSPENDED" } }, // don't read the files of people who left
+      employee: { misExempt: false, status: { not: "SUSPENDED" } }, // don't read the files of people who left
       ...(opts.sourceId ? { id: opts.sourceId } : {}),
       ...(opts.employeeId ? { employeeId: opts.employeeId } : {}),
       ...(opts.force ? {} : { OR: [{ lastCheckedAt: null }, { lastCheckedAt: { lt: new Date(now.getTime() - 60_000) } }] }),
@@ -724,7 +724,7 @@ function aggregate(all: MisSourceStatus[]): MisSourceStatus {
 /** Map employeeId -> that day's MIS status, only for employees that have MIS sources. */
 export async function getMisStatusForDate(companyId: string, date: string, employeeId?: string) {
   const sources = await prisma.misSource.findMany({
-    where: { companyId, ...(employeeId ? { employeeId } : {}) },
+    where: { companyId, employee: { misExempt: false }, ...(employeeId ? { employeeId } : {}) },
     orderBy: { createdAt: "asc" },
     include: { checks: { where: { checkDate: dateColumnValue(date) }, take: 1 } },
   });

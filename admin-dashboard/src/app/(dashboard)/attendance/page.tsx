@@ -127,7 +127,7 @@ export default function AttendancePage() {
             {[
               ['Staff', d.totals.people, ''],
               [d.totals.presentToday === null ? "Today's report" : 'Present today', d.totals.presentToday === null ? 'Not uploaded' : `${d.totals.presentToday} / ${d.totals.people}`, d.totals.presentToday === null ? 'text-amber-600 text-base' : 'text-emerald-600'],
-              ['Salary days cut (attendance)', d.totals.cutDays, 'text-red-600'],
+              ['Unpaid days (before the 1 free leave)', d.totals.cutDays, 'text-red-600'],
               ['Reports uploaded', `${d.totals.reportsUploaded} / ${d.totals.workingDaysSoFar} working days`, 'text-base'],
             ].map(([l, v, c]) => (
               <div key={l as string} className="glass-card p-4">
@@ -177,7 +177,7 @@ export default function AttendancePage() {
                       <div className="text-[9px]">{x.dow.slice(0, 2)}</div>
                     </th>
                   ))}
-                  {['Present', 'Late', '½', 'WFH', 'Absent', 'Planned leave', 'Unplanned leave', 'Days cut', '%'].map((h) => (
+                  {['Present', 'Late', '½', 'WFH', 'Absent', 'Paid leave', 'Leave (cut)', 'Days', '%'].map((h) => (
                     <th key={h} className="px-1.5 text-center font-medium text-gray-500">
                       {h}
                     </th>
@@ -238,8 +238,8 @@ export default function AttendancePage() {
                   {(
                     [
                       ['PRESENT', 'Present', 'No salary cut', 'bg-emerald-500'],
-                      ['PLANNED', 'Planned leave', 'No salary cut', 'bg-blue-500'],
-                      ['EMERGENCY', 'Unplanned leave', '1 day salary cut', 'bg-purple-500'],
+                      ['PLANNED', 'Paid leave', 'No salary cut', 'bg-blue-500'],
+                      ['EMERGENCY', 'Leave', '1 day salary cut', 'bg-purple-500'],
                       ['ABSENT', 'Absent', '1 day salary cut', 'bg-red-600'],
                     ] as const
                   ).map(([k, label, hint, dot]) => (

@@ -18,8 +18,7 @@ import { MisGraphError, buildMisAuthUrl, scopesAllowWrite } from "../services/mi
 import { StuckError, dismissStuckTask, listStuck, runStuckTasks, updateStuckSettings } from "../services/misStuckJob";
 import { getMisHealth, recheckDays } from "../services/misHealth";
 import { AttendanceError, attendanceXlsx, getAttendanceMonth } from "../services/attendance";
-import { getStaffSummary, staffSummaryXlsx } from "../services/staffSummary";
-import { SalaryError, addSalaryPerson, applySalaryImport, getSalaryMonth, previewSalaryFile, salaryXlsx, saveSalaryEntry, setSalaryHidden } from "../services/salary";
+import { NUMBER_FIELDS, SalaryError, addAdvance, addSalaryPerson, applySalaryImport, clearOtherDays, removeAdvance, savePersonInfo, setMisNeeded, getSalaryMonth, previewSalaryFile, salaryXlsx, saveSalaryEntry, setSalaryHidden } from "../services/salary";
 import { prisma } from "../lib/db";
 import { getMisDaysForEmployee } from "../services/msiService";
 import { CircleError, circleWorkbook, getCircleMonth, setCircleMark } from "../services/misCircle";
@@ -967,28 +966,6 @@ misRouter.get("/attendance/export", requireAuth, requireMinRole("ADMIN"), async 
 // Staff Summary — attendance and MIS numbers on one page
 // ---------------------------------------------------------------------------
 
-misRouter.get("/staff-summary", requireAuth, requireMinRole("ADMIN"), async (req, res) => {
-  try {
-    return res.json(await getStaffSummary(req.user!.companyId, typeof req.query.month === "string" ? req.query.month : undefined));
-  } catch (e) {
-    return handle(res, e);
-  }
-});
-
-misRouter.get("/staff-summary/export", requireAuth, requireMinRole("ADMIN"), async (req, res) => {
-  try {
-    const { name, file } = await staffSummaryXlsx(req.user!.companyId, typeof req.query.month === "string" ? req.query.month : undefined);
-    res.setHeader("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
-    res.setHeader("Content-Length", String(file.length));
-    res.setHeader("Content-Disposition", `attachment; filename="${name}"; filename*=UTF-8''${encodeURIComponent(name)}`);
-    res.setHeader("Access-Control-Expose-Headers", "Content-Disposition");
-    res.setHeader("Cache-Control", "private, no-store");
-    return res.end(file);
-  } catch (e) {
-    return handle(res, e);
-  }
-});
-
 // ---------------------------------------------------------------------------
 // Salary — monthly salary after attendance + MIS days cut
 // ---------------------------------------------------------------------------
@@ -996,6 +973,7 @@ misRouter.get("/staff-summary/export", requireAuth, requireMinRole("ADMIN"), asy
 const salaryMonth = z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/);
 const money = z.number().finite().min(0).max(100_000_000);
 const dayCount = z.number().finite().min(0).max(31);
+const circleCount = z.number().finite().min(0).max(999);
 const salaryKey = { personId: z.string().uuid().nullish(), employeeId: z.string().uuid().nullish() };
 
 misRouter.get("/salary", requireAuth, requireMinRole("ADMIN"), async (req, res) => {
@@ -1015,12 +993,7 @@ misRouter.put("/salary/entry", requireAuth, requireMinRole("ADMIN"), async (req,
       ...salaryKey,
       patch: z
         .object({
-          salary: money.nullable(),
-          nps: money.nullable(),
-          advance: money.nullable(),
-          paidLeave: dayCount.nullable(),
-          otherDays: dayCount.nullable(),
-          daysCut: dayCount.nullable(),
+          ...(Object.fromEntries(NUMBER_FIELDS.map((f) => [f, (["salary", "nps", "advance"].includes(f) ? money : /Circles|^cf|^adj|^early/.test(f) ? circleCount : dayCount).nullable()])) as Record<(typeof NUMBER_FIELDS)[number], z.ZodNullable<z.ZodNumber>>),
           note: z.string().max(500).nullable(),
         })
         .partial()
@@ -1071,18 +1044,90 @@ misRouter.post("/salary/import/preview", requireAuth, requireMinRole("ADMIN"), a
 });
 
 misRouter.post("/salary/import/apply", requireAuth, requireMinRole("ADMIN"), async (req, res) => {
+  const text = z.string().max(300).nullish();
   const body = z
     .object({
       month: salaryMonth,
       rows: z
-        .array(z.object({ name: z.string().min(1).max(120), employeeId: z.string().uuid().nullable(), salary: money, nps: money.nullable(), otherDays: dayCount.nullable() }))
+        .array(
+          z.object({
+            name: z.string().min(1).max(120),
+            employeeId: z.string().uuid().nullable(),
+            salary: money,
+            nps: money.nullable(),
+            otherDays: dayCount.nullable(),
+            shift: text,
+            firm: text,
+            leaveBalance: circleCount.nullish(),
+            advanceLeft: money.nullish(),
+            advanceMonthly: money.nullish(),
+            circles: z.object({ smallCircles: circleCount, bigCircles: circleCount, earlyComing: circleCount, earlyLeaving: circleCount, cfSmall: circleCount, cfBig: circleCount, cfEarly: circleCount }).nullish(),
+          }),
+        )
         .min(1)
         .max(500),
+      others: z.array(z.object({ name: z.string().min(1).max(120), note: z.string().max(300).nullable() })).max(200).default([]),
     })
     .safeParse(req.body);
   if (!body.success) return res.status(400).json({ error: "Choose at least one person to save." });
   try {
-    return res.json(await applySalaryImport(req.user!.companyId, req.user!.employeeId, body.data.month, body.data.rows));
+    return res.json(await applySalaryImport(req.user!.companyId, req.user!.employeeId, body.data.month, body.data.rows, body.data.others));
+  } catch (e) {
+    return handle(res, e);
+  }
+});
+
+misRouter.put("/salary/person-info", requireAuth, requireMinRole("ADMIN"), async (req, res) => {
+  const t = z.string().max(300).nullable().optional();
+  const body = z.object({ ...salaryKey, aliases: t, shift: t, firm: t }).safeParse(req.body);
+  if (!body.success) return res.status(400).json({ error: "Could not save — the text is too long." });
+  try {
+    await savePersonInfo(req.user!.companyId, body.data, body.data);
+    return res.json({ success: true });
+  } catch (e) {
+    return handle(res, e);
+  }
+});
+
+/** Take someone off MIS, or put them back. */
+misRouter.put("/salary/mis-needed", requireAuth, requireMinRole("ADMIN"), async (req, res) => {
+  const body = z.object({ employeeId: z.string().uuid(), needed: z.boolean() }).safeParse(req.body);
+  if (!body.success) return res.status(400).json({ error: "Choose the person." });
+  try {
+    await setMisNeeded(req.user!.companyId, req.user!.employeeId, body.data.employeeId, body.data.needed);
+    return res.json({ success: true });
+  } catch (e) {
+    return handle(res, e);
+  }
+});
+
+misRouter.post("/salary/advance", requireAuth, requireMinRole("ADMIN"), async (req, res) => {
+  const t = z.string().max(300).nullish();
+  const body = z.object({ ...salaryKey, amount: money, monthly: money, startMonth: salaryMonth, department: t, approvedBy: t, note: t }).safeParse(req.body);
+  if (!body.success) return res.status(400).json({ error: "Type the advance amount, the monthly deduction and the first month." });
+  try {
+    await addAdvance(req.user!.companyId, req.user!.employeeId, body.data, body.data);
+    return res.json({ success: true });
+  } catch (e) {
+    return handle(res, e);
+  }
+});
+
+misRouter.delete("/salary/advance/:id", requireAuth, requireMinRole("ADMIN"), async (req, res) => {
+  try {
+    await removeAdvance(req.user!.companyId, req.user!.employeeId, String(req.params.id));
+    return res.json({ success: true });
+  } catch (e) {
+    return handle(res, e);
+  }
+});
+
+misRouter.post("/salary/clear-other-days", requireAuth, requireMinRole("ADMIN"), async (req, res) => {
+  const body = z.object({ month: salaryMonth }).safeParse(req.body);
+  if (!body.success) return res.status(400).json({ error: "Choose the month." });
+  try {
+    await clearOtherDays(req.user!.companyId, req.user!.employeeId, body.data.month);
+    return res.json({ success: true });
   } catch (e) {
     return handle(res, e);
   }

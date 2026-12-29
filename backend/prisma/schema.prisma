@@ -80,6 +80,7 @@ model Employee {
   email           String         @unique // login email, distinct from the Gmail account they work from
   contactEmail    String?        // where MIS emails go (MIS staff log in with a username, not an email)
   misSaturdaysOff Boolean        @default(false) // every Saturday off for this person (no MIS, no circle)
+  misExempt       Boolean        @default(false) // taken off MIS: no checks, no circles, no MIS emails (attendance and salary stay)
   misExtraSaturdayOff Boolean    @default(false) // 2 Saturdays off a month: the 2nd + one more (the first Saturday whose MIS is not done)
   misWeeklySince  DateTime?      @db.Date // weekly reporter since this date (uploads a weekly PDF instead of a daily MIS); null = not weekly
   password        String
@@ -769,14 +770,18 @@ model MisLabState {
   @@unique([companyId, key])
 }
 
-// Salary page (Dec 2026). A person on the salary list: a MailPilot employee
-// (employeeId) or someone outside MailPilot (name only).
+// Payroll page (Dec 2026). A person on the payroll: a MailPilot employee
+// (employeeId) or someone without a login (name only).
 model SalaryPerson {
   id         String   @id @default(uuid())
   companyId  String
   employeeId String?
   name       String
-  hidden     Boolean  @default(false) // not on the salary list (e.g. directors, people who left)
+  hidden     Boolean  @default(false) // not on the payroll (e.g. directors, people who left)
+  aliases    String?  // other names used on the Intimation Report, comma separated
+  shift      String?  // office time, e.g. "09:00 AM TO 06:00 PM"
+  firm       String?  // the group company that pays this person
+  contract   Boolean  @default(false) // "Contractual and Other"
   createdAt  DateTime @default(now())
   updatedAt  DateTime @updatedAt
 
@@ -785,6 +790,7 @@ model SalaryPerson {
 
 // One person's month. null = worked out automatically / not set. salary and nps
 // carry forward to later months until changed; everything else is that month only.
+// cf* = brought forward from last month (null = last month's own closing figure).
 model SalaryEntry {
   id          String   @id @default(uuid())
   companyId   String
@@ -792,10 +798,22 @@ model SalaryEntry {
   month       String   // YYYY-MM
   salary      Float?   // monthly salary
   nps         Float?
-  paidLeave   Float?   // leave / absent days that are paid (null = planned leave)
+  paidLeave   Float?   // paid leave days (null = days covered by an advance leave application)
+  freeLeave   Float?   // the company's 1 leave a month (null = automatic)
   otherDays   Float?   // extra days to cut (e.g. held from last month)
   daysCut     Float?   // HR's final number of days (null = automatic)
-  advance     Float?
+  advance     Float?   // advance deducted this month (null = the agreed instalment)
+  smallCircles Float?
+  bigCircles  Float?
+  cfSmall     Float?
+  cfBig       Float?
+  adjSmall    Float?   // small circles removed for coming early (approved)
+  adjBig      Float?
+  earlyComing Float?   // EC on the circle sheet
+  cfEarly     Float?
+  earlyLeaving Float?  // ED on the circle sheet (recorded only)
+  cfLeave     Float?   // leave balance brought forward
+  fromBalance Float?   // days covered from the leave balance (HR's decision)
   note        String?  @db.Text
   updatedById String?
   createdAt   DateTime @default(now())
@@ -803,6 +821,22 @@ model SalaryEntry {
 
   @@unique([companyId, personId, month])
   @@index([companyId, month])
+}
+
+// Money taken in advance, recovered from the salary every month from startMonth.
+model SalaryAdvance {
+  id         String   @id @default(uuid())
+  companyId  String
+  personId   String
+  amount     Float    // still to recover at the start of startMonth
+  monthly    Float    // agreed monthly deduction
+  startMonth String   // YYYY-MM
+  department String?
+  approvedBy String?
+  note       String?
+  createdAt  DateTime @default(now())
+
+  @@index([companyId, personId])
 }
 
 model MisEmailLog {

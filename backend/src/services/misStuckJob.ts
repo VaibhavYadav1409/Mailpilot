@@ -143,7 +143,7 @@ async function loadSources(companyId: string, sourceIds?: string[]) {
     where: {
       companyId,
       ...(sourceIds ? { id: { in: sourceIds } } : {}),
-      employee: { status: { not: "SUSPENDED" }, misWeeklySince: null }, // left / weekly reporters: no daily MIS
+      employee: { misExempt: false, status: { not: "SUSPENDED" }, misWeeklySince: null }, // left / weekly reporters: no daily MIS
     },
     include: { employee: { select: { id: true, firstName: true, lastName: true, misSaturdaysOff: true, contactEmail: true, email: true } } },
   });
@@ -597,11 +597,11 @@ export async function listStuck(companyId: string, now = new Date()) {
   });
   const sources = await prisma.misSource.findMany({
     where: { companyId },
-    select: { id: true, label: true, fileName: true, webUrl: true, shareUrl: true, employeeId: true, employee: { select: { firstName: true, lastName: true, status: true, misWeeklySince: true } } },
+    select: { id: true, label: true, fileName: true, webUrl: true, shareUrl: true, employeeId: true, employee: { select: { firstName: true, lastName: true, status: true, misWeeklySince: true, misExempt: true } } },
   });
   const src = new Map(sources.map((s) => [s.id, s]));
   const people = new Map<string, string>();
-  for (const s of sources) if (s.employee.status !== "SUSPENDED" && !s.employee.misWeeklySince) people.set(s.employeeId, `${s.employee.firstName} ${s.employee.lastName}`.trim());
+  for (const s of sources) if (s.employee.status !== "SUSPENDED" && !s.employee.misWeeklySince && !s.employee.misExempt) people.set(s.employeeId, `${s.employee.firstName} ${s.employee.lastName}`.trim());
   const tasks: StuckListItem[] = rows
     .filter((r) => src.has(r.sourceId))
     .map((r) => {

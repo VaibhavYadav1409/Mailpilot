@@ -1,0 +1,156 @@
+/**
+ * Payroll rules (29 Dec 2026) — pure sums, no database.
+ *
+ * Late circles, as on the company's Circle Report sheet:
+ *   total = this month + brought forward − removed for coming early
+ *   1 circle is waived, then every 5 small / 3 big = 1 day's salary,
+ *   and what is left over is carried to the next month.
+ *   5 small → 1 waived, 4 carried. 6 small → 1 waived, 1 day cut, 0 carried.
+ *   3 big   → 1 waived, 2 carried. 4 big   → 1 waived, 1 day cut, 0 carried.
+ */
+export const SMALL_PER_DAY = 5;
+export const BIG_PER_DAY = 3;
+export const WAIVED_CIRCLES = 1;
+/** Leave the company gives everyone each month: taken off the absent days. */
+export const FREE_LEAVE = 1;
+
+export const r2 = (n: number) => Math.round(n * 100) / 100;
+
+export const daysInMonth = (month: string) => new Date(Date.UTC(Number(month.slice(0, 4)), Number(month.slice(5, 7)), 0)).getUTCDate();
+export const nextMonth = (month: string) => new Date(Date.UTC(Number(month.slice(0, 4)), Number(month.slice(5, 7)), 1)).toISOString().slice(0, 7);
+export const previousMonth = (month: string) => new Date(Date.UTC(Number(month.slice(0, 4)), Number(month.slice(5, 7)) - 2, 1)).toISOString().slice(0, 7);
+
+export interface CircleSum {
+  /** Brought forward from last month. */
+  cf: number;
+  current: number;
+  /** Removed for coming early (approved). */
+  adjusted: number;
+  waived: number;
+  /** Salary days cut. */
+  days: number;
+  /** Carried to next month. */
+  next: number;
+}
+
+export function circleSum(cf: number, current: number, adjusted: number, perDay: number): CircleSum {
+  const left = Math.max(0, cf + current - adjusted);
+  const waived = Math.min(WAIVED_CIRCLES, left);
+  const counted = left - waived;
+  return { cf, current, adjusted, waived, days: Math.floor(counted / perDay), next: counted % perDay };
+}
+
+export interface CircleEntry {
+  month: string;
+  smallCircles: number | null;
+  bigCircles: number | null;
+  cfSmall: number | null;
+  cfBig: number | null;
+  adjSmall: number | null;
+  adjBig: number | null;
+  earlyComing: number | null;
+  cfEarly: number | null;
+  cfLeave: number | null;
+  fromBalance: number | null;
+}
+
+/** One person's circles for `month`, following the carry-forward through every month before it. */
+export function circlesFor(entries: CircleEntry[], month: string) {
+  const by = new Map(entries.map((e) => [e.month, e]));
+  const first = entries.map((e) => e.month).filter((m) => m <= month).sort()[0] ?? month;
+  let small = 0;
+  let big = 0;
+  let early = 0;
+  let leave: number | null = null;
+  for (let m = first; ; m = nextMonth(m)) {
+    const e = by.get(m);
+    const adjSmall = e?.adjSmall ?? 0;
+    const adjBig = e?.adjBig ?? 0;
+    const s = circleSum(e?.cfSmall ?? small, e?.smallCircles ?? 0, adjSmall, SMALL_PER_DAY);
+    const b = circleSum(e?.cfBig ?? big, e?.bigCircles ?? 0, adjBig, BIG_PER_DAY);
+    const cfEarly = e?.cfEarly ?? early;
+    // One early-coming day can remove one late circle.
+    early = Math.max(0, cfEarly + (e?.earlyComing ?? 0) - adjSmall - adjBig);
+    const openLeave: number | null = e?.cfLeave ?? leave;
+    leave = openLeave === null ? null : Math.max(0, r2(openLeave - (e?.fromBalance ?? 0)));
+    if (m >= month) return { small: s, big: b, early: { cf: cfEarly, current: e?.earlyComing ?? 0, next: early }, leaveBalance: { open: openLeave, next: leave } };
+    small = s.next;
+    big = b.next;
+  }
+}
+
+export interface AdvanceItem {
+  amount: number;
+  monthly: number;
+  startMonth: string;
+}
+
+/** Advance recovery for `month`: the agreed instalment, or what HR typed, until nothing is left. */
+export function advanceFor(items: AdvanceItem[], typed: { month: string; advance: number | null }[], month: string) {
+  const by = new Map(typed.map((t) => [t.month, t.advance]));
+  const first = items.map((i) => i.startMonth).sort()[0];
+  const now = by.get(month) ?? null;
+  if (!first || first > month) return { open: 0, planned: 0, deduct: now ?? 0, left: 0 };
+  let left = 0;
+  for (let m = first; ; m = nextMonth(m)) {
+    left = r2(left + items.filter((i) => i.startMonth === m).reduce((n, i) => n + i.amount, 0));
+    const open = left;
+    const planned = Math.min(open, items.filter((i) => i.startMonth <= m).reduce((n, i) => n + i.monthly, 0));
+    const deduct = by.get(m) ?? planned;
+    left = Math.max(0, r2(open - deduct));
+    if (m >= month) return { open, planned, deduct, left };
+  }
+}
+
+export interface SalaryInput {
+  salary: number | null;
+  /** Calendar days of the month: one day's salary = salary ÷ this. */
+  monthDays: number;
+  /** Days covered by an advance leave application. */
+  paidAuto: number;
+  /** Leave without an advance application. */
+  unpaidLeave: number;
+  absent: number;
+  halfDays: number;
+  /** Weekly offs inside continuous leave. */
+  weeklyOffs: number;
+  misDays: number;
+  smallDays: number;
+  bigDays: number;
+  /** Typed by HR; null = automatic. */
+  paidLeave: number | null;
+  freeLeave: number | null;
+  fromBalance: number | null;
+  otherDays: number | null;
+  daysCut: number | null;
+  nps: number | null;
+  advance: number;
+}
+
+export function computeSalary(i: SalaryInput) {
+  const leaveDays = r2(i.paidAuto + i.unpaidLeave + i.absent + i.halfDays / 2);
+  const paidLeave = i.paidLeave ?? i.paidAuto;
+  const notPaid = r2(Math.max(0, leaveDays - paidLeave));
+  const freeLeave = Math.min(notPaid, i.freeLeave ?? FREE_LEAVE);
+  const fromBalance = Math.min(r2(notPaid - freeLeave), i.fromBalance ?? 0);
+  const attendanceDays = r2(notPaid - freeLeave - fromBalance);
+  const autoDays = r2(attendanceDays + i.weeklyOffs + i.misDays + i.smallDays + i.bigDays + (i.otherDays ?? 0));
+  const daysCut = i.daysCut ?? autoDays;
+  const cutAmount = i.salary === null ? null : Math.min(i.salary, Math.round((i.salary / i.monthDays) * daysCut));
+  const net = i.salary === null || cutAmount === null ? null : Math.round(i.salary - cutAmount - (i.nps ?? 0) - i.advance);
+  return { leaveDays, paidLeave, notPaid, freeLeave, fromBalance, attendanceDays, autoDays, daysCut, cutAmount, net };
+}
+
+/** The rules in words — on the Payroll page and in the Excel. */
+export const PAYROLL_RULES = [
+  "One day's salary = monthly salary ÷ the days in that month (31, 30 or 28/29).",
+  'Paid leave = days covered by "Advance Leave application received" on any Intimation Report. No cut, also when the day\'s own report lists the person.',
+  "Leave or absent on the day's report without an advance application = 1 day cut. Half day = ½ day.",
+  "The company gives everyone 1 leave a month: 1 day is taken off the absent / leave days (absent 2 days = 1 day cut).",
+  "Continuous leave over a weekly off (e.g. Saturday, Sunday, Monday): the weekly off is cut too, whether the leave is approved or not. The 1 free leave does not cover it.",
+  "Small late circles: 1 waived a month, then 5 = 1 day's salary; what is left is carried to the next month (5 → 4 carried, 6 → 1 day).",
+  "Big late circles: 1 waived a month, then 3 = 1 day's salary; what is left is carried to the next month (3 → 2 carried, 4 → 1 day).",
+  "Coming at least 30 minutes early can remove small or big circles, once approved.",
+  "MIS: every 5 red circles in the month = 1 day's salary.",
+  "Advance taken from a department is recovered from the salary every month, as agreed and approved by the concerned Sir/Madam, until it is paid back.",
+];

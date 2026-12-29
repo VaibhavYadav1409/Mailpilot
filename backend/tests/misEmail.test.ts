@@ -144,6 +144,21 @@ describe("matching pasted names and addresses", () => {
   ])("%s -> %s", (input, want) => {
     expect(m.matchPersonByName(staff, input)?.name).toBe(want);
   });
+  it("a different person with a similar name is never matched", () => {
+    const s = [{ name: "Ravina Shah", email: "" }, { name: "Naren Gupta", email: "" }];
+    expect(m.matchPersonByName(s, "Rabima Kaur")).toBeNull();
+    expect(m.matchPersonByName(s, "Sharen")).toBeNull();
+    expect(m.matchPersonByName(s, "Ravin Shah")?.name).toBe("Ravina Shah");
+  });
+  it("only the surname, when one person has it", () => {
+    const s = [{ name: "Mina Fernandes", email: "" }, { name: "Asha Rao", email: "" }, { name: "Tara Rao", email: "" }];
+    expect(m.matchPersonByName(s, "Fernandes")?.name).toBe("Mina Fernandes");
+    expect(m.matchPersonByName(s, "Rao")).toBeNull();
+  });
+  it("one person under two names is still one person", () => {
+    const s = [{ employeeId: "1", name: "Joseph", email: "" }, { employeeId: "1", name: "Joji Xavier", email: "" }, { employeeId: "2", name: "Mina", email: "" }];
+    expect(m.matchPersonByName(s, "Jogi Xavier")?.employeeId).toBe("1");
+  });
   it("doesn't guess when unsure", () => {
     expect(m.matchPersonByName(staff, "Rajiv")).toBeNull();
   });

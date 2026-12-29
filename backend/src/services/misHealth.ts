@@ -39,7 +39,7 @@ export async function getMisHealth(companyId: string, now = new Date()): Promise
   const conn = await prisma.misConnection.findUnique({ where: { companyId } });
   const account = conn?.accountEmail ?? null;
   const sources = await prisma.misSource.findMany({
-    where: { companyId, employee: { status: { not: "SUSPENDED" }, misWeeklySince: null } },
+    where: { companyId, employee: { misExempt: false, status: { not: "SUSPENDED" }, misWeeklySince: null } },
     select: { lastError: true },
   });
 
@@ -107,7 +107,7 @@ export async function getMisHealth(companyId: string, now = new Date()): Promise
   }
 
   // Working days in the last 3 weeks whose deadline has passed and where nobody has any MIS result.
-  const misPeople = new Set((await prisma.misSource.findMany({ where: { companyId, employee: { status: { not: "SUSPENDED" }, misWeeklySince: null } }, select: { employeeId: true } })).map((s) => s.employeeId));
+  const misPeople = new Set((await prisma.misSource.findMany({ where: { companyId, employee: { misExempt: false, status: { not: "SUSPENDED" }, misWeeklySince: null } }, select: { employeeId: true } })).map((s) => s.employeeId));
   if (misPeople.size >= 3) {
     const days: string[] = [];
     for (let i = 1; i <= 21; i++) {

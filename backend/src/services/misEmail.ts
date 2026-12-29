@@ -232,6 +232,7 @@ export async function listRecipients(companyId: string): Promise<Recipient[]> {
   const people = await prisma.employee.findMany({
     where: {
       companyId,
+      misExempt: false, // taken off MIS
       status: { not: "SUSPENDED" }, // people who left (suspended) get no MIS emails
       OR: [{ NOT: { email: { contains: "@" } } }, { misSources: { some: {} } }],
     },
@@ -280,7 +281,15 @@ export function matchPersonByName<T extends { name: string; email: string }>(sta
   const lower = name.toLowerCase();
   const word = (s: string) => s.toLowerCase().replace(/[^a-z]/g, "");
   const firstOf = (s: string) => word(s.trim().split(/\s+/)[0] ?? "");
-  const one = (list: T[]) => (list.length === 1 ? list[0] : null);
+  // One person may be in the list under several names (aliases).
+  const idOf = (p: T) => (p as { employeeId?: string }).employeeId ?? p;
+  const one = (list: T[]) => (new Set(list.map(idOf)).size === 1 ? list[0] : null);
+  const surname = (s: string) => word(s.trim().split(/\s+/).slice(1).join(""));
+  // Two different surnames = two different people, however alike the first names are.
+  const surnamesFit = (x: string, y: string) => {
+    const [a, b] = [surname(x), surname(y)];
+    return !a || !b || a.startsWith(b) || b.startsWith(a) || editDistance(a, b) <= 2;
+  };
   return (
     matchExistingStaff(staff, name) ??
     staff.find((p) => p.name.toLowerCase() === lower) ??
@@ -289,7 +298,10 @@ export function matchPersonByName<T extends { name: string; email: string }>(sta
       staff.filter((p) => {
         const a = firstOf(name);
         const b = firstOf(p.name);
-        return a.length >= 5 && b.length >= 5 && editDistance(a, b) <= 2;
+        const shorter = Math.min(a.length, b.length);
+        // Short names differ by a letter or two between different people (e.g. "Ravina" / "Rabina"): allow one slip, two only in long names.
+        const slips = Math.max(a.length, b.length) >= 8 && shorter >= 5 ? 2 : shorter >= 4 ? 1 : 0;
+        return slips > 0 && editDistance(a, b) <= slips && surnamesFit(name, p.name);
       }),
     ) ??
     // Same first name, surname spelt differently: "Manoj Goel" → Manoj Goyal (not Manoj Kapoor).
@@ -301,7 +313,11 @@ export function matchPersonByName<T extends { name: string; email: string }>(sta
         const ns = word(nr.join(""));
         return word(pf) === word(nf ?? "") && ps.length >= 3 && ns.length >= 3 && editDistance(ps, ns) <= 2;
       }),
-    )
+    ) ??
+    // Whole name with one slip: "Jogi Xavier" → Joji Xavier.
+    one(staff.filter((p) => word(name).length >= 8 && editDistance(word(name), word(p.name)) <= 1)) ??
+    // Only the surname: "Mr. Fernandes Ji" → the one Fernandes.
+    one(staff.filter((p) => !/\s/.test(name) && word(name).length >= 4 && /\s/.test(p.name.trim()) && word(p.name.trim().split(/\s+/).pop() ?? "") === word(name)))
   );
 }
 

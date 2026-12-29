@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 vi.mock("../src/lib/db", () => ({ prisma: {} }));
 vi.mock("../src/sockets", () => ({ emitToCompany: vi.fn() }));
 
-import { attendanceFor, summarize, type ReportMention } from "../src/services/attendance";
+import { attendanceFor, summarize, weeklyOffsInLeave, type ReportMention } from "../src/services/attendance";
 import { cleanName } from "../src/services/misIntimation";
 import { matchPersonByName } from "../src/services/misEmail";
 
@@ -19,11 +19,18 @@ describe("attendance for one day", () => {
     expect(day([m("WFH")]).code).toBe("PW");
   });
   it("absent on the report = absent", () => expect(day([m("ABSENT", "No intimation")]).code).toBe("A"));
-  it("leave: the leave record's type wins (planned / emergency)", () => {
-    const leave = { leaveId: "l", type: "PLANNED" as const, code: "OL" as const, reason: "Planned leave 3 Dec" };
-    expect(day([m("LEAVE", "Leave")], { leave }).code).toBe("OL");
-    expect(day([], { leave }).code).toBe("OL"); // leave form, not on the report
-    expect(day([m("LEAVE", "Leave")]).code).toBe("EL"); // on the report, no record → counted as leave
+  it("paid only with an advance application — also when the day's report lists them", () => {
+    const advance = "advance leave application on the report of Tue 29 Dec";
+    expect(day([m("LEAVE", "Leave")], { advance }).code).toBe("OL");
+    expect(day([m("ABSENT")], { advance }).code).toBe("OL");
+    expect(day([], { advance }).code).toBe("OL");
+    expect(day([m("LEAVE", "Leave")]).code).toBe("EL");
+    expect(day([m("LATE", "Late")], { advance }).code).toBe("PL"); // they came after all
+  });
+  it("leave form only: cut when the report names them, else a check", () => {
+    const leave = { leaveId: "l", type: "PLANNED" as const, code: "OL" as const, reason: "Planned leave 3 Dec.", source: "FORM" };
+    expect(day([m("LEAVE")], { leave }).code).toBe("EL");
+    expect(day([], { leave }).code).toBe("?");
   });
   it("Saturday off / something else / off days", () => {
     expect(day([m("SATURDAY_OFF")]).code).toBe("SO");
@@ -34,20 +41,21 @@ describe("attendance for one day", () => {
     expect(day(null).code).toBe("NR");
     expect(day(null, { date: "2026-12-08" }).code).toBeNull();
     expect(day([], { date: "2026-12-09" }).code).toBeNull();
-    const leave = { leaveId: "l", type: "EMERGENCY" as const, code: "EL" as const, reason: "x" };
-    expect(day(null, { leave }).code).toBe("EL"); // leave counts even without a report
   });
 });
 
 describe("salary cut and HR's own choice", () => {
-  it("HR's choice beats the report (planned leave over 'absent' on the report)", () => {
-    const leave = { leaveId: "l", type: "PLANNED" as const, code: "OL" as const, reason: "Planned leave — set by HR (no salary cut)", byHr: true };
+  it("HR's choice beats the report", () => {
+    const leave = { leaveId: "l", type: "PLANNED" as const, code: "OL" as const, reason: "Paid leave — set by HR.", byHr: true, paid: true };
     expect(day([m("ABSENT", "No intimation")], { leave }).code).toBe("OL");
-    expect(day([m("ABSENT")], { leave: { ...leave, byHr: false } }).code).toBe("A"); // a form leave doesn't beat the report
+    // "Planned" typed on Leave Records without an advance application is not paid.
+    expect(day([m("ABSENT")], { leave: { ...leave, paid: false } }).code).toBe("EL");
+    expect(day([m("LATE")], { leave: { ...leave, paid: false } }).code).toBe("?"); // the two don't agree
+    expect(day([], { leave: { ...leave, paid: false }, advance: "x" }).code).toBe("OL");
   });
-  it("absent and unplanned leave cost a day; planned leave, late, half day don't", () => {
+  it("absent and leave cost a day, half day ½; paid leave and late nothing", () => {
     const s = summarize(["P", "PL", "PH", "A", "EL", "EL", "OL", "SO", "?", "NR"].map((code) => ({ code: code as never, note: null })));
-    expect(s).toMatchObject({ absent: 1, plannedLeave: 1, unplannedLeave: 2, cutDays: 3 });
+    expect(s).toMatchObject({ absent: 1, plannedLeave: 1, unplannedLeave: 2, cutDays: 3.5 });
   });
 });
 
@@ -72,4 +80,21 @@ describe("names on the report", () => {
     expect(matchPersonByName(staff, cleanName("Mr. Mahendra Singh"))?.name).toBe("Mahender Singh");
     expect(matchPersonByName(staff, cleanName("Mr. Joji Jopesh"))).toBeNull();
   });
+});
+
+describe("weekly off inside continuous leave", () => {
+  // "Fr:P Sa:A Su:off Mo:EL" → days
+  const days = (t: string) => t.split(" ").map((x, i) => ({ date: String(i), off: ["SU", "SSO", "H"].includes(x) ? x : null, cell: { code: (["SU", "SSO", "H"].includes(x) ? "OFF" : x === "-" ? null : x) as never, note: null } }));
+  it.each([
+    ["A SU EL", ["1"]], // Saturday + Monday
+    ["OL SU OL", ["1"]], // approved: still cut
+    ["P SU A", []],
+    ["A SU P", []],
+    ["A SU -", []], // Monday not known yet
+    ["OL SSO SU OL", ["1", "2"]],
+    ["A H SU A", ["2"]], // the holiday itself is not cut
+    ["PH SU A", []], // came for half a day
+    ["A SO SU A P SU A", ["1", "2"]],
+    ["OL OL SU OL OL SU OL", ["2", "5"]],
+  ])("%s", (t, want) => expect(weeklyOffsInLeave(days(t))).toEqual(want));
 });

@@ -15,6 +15,11 @@ interface PreviewRow {
   hold: number | null;
   advance: number | null;
   remarks: string | null;
+  firm: string | null;
+  shift: string | null;
+  leaveBalance: number | null;
+  advanceLeft: number | null;
+  circles: { smallCircles: number; bigCircles: number; earlyComing: number; earlyLeaving: number; cfSmall: number; cfBig: number; cfEarly: number } | null;
   employeeId: string | null;
   check: boolean;
   include: boolean;
@@ -22,6 +27,9 @@ interface PreviewRow {
 interface Preview {
   fileMonth: string | null;
   useHold: boolean;
+  /** Month whose late circles were read, or null when the sheet has none for this month. */
+  circlesFrom: string | null;
+  others: { name: string; note: string | null }[];
   staff: { employeeId: string; name: string }[];
   rows: PreviewRow[];
 }
@@ -41,6 +49,7 @@ export function SalaryImport({ month, title, onDone }: { month: string; title: s
   const input = useRef<HTMLInputElement>(null);
   const [rows, setRows] = useState<PreviewRow[]>([]);
   const [useHold, setUseHold] = useState(false);
+  const [useOthers, setUseOthers] = useState(true);
 
   const preview = useMutation({
     mutationFn: async (f: File) => (await api.post<Preview>('/mis/salary/import/preview', { month, file: { fileName: f.name, dataBase64: await readFile(f) } })).data,
@@ -52,7 +61,7 @@ export function SalaryImport({ month, title, onDone }: { month: string; title: s
   const chosen = rows.filter((r) => r.include);
   const apply = useMutation({
     mutationFn: async () =>
-      api.post('/mis/salary/import/apply', { month, rows: chosen.map((r) => ({ name: r.name, employeeId: r.employeeId, salary: r.salary, nps: r.nps, otherDays: useHold ? r.hold : null })) }),
+      api.post('/mis/salary/import/apply', { month, rows: chosen.map((r) => ({ name: r.name, employeeId: r.employeeId, salary: r.salary, nps: r.nps, otherDays: useHold ? r.hold : null, shift: r.shift, firm: r.firm, leaveBalance: r.leaveBalance, circles: r.circles, advanceLeft: r.advanceLeft, advanceMonthly: r.advance })), others: useOthers ? (preview.data?.others ?? []) : [] }),
     onSuccess: async () => {
       await qc.invalidateQueries({ queryKey: ['salary'] });
       onDone();
@@ -66,9 +75,9 @@ export function SalaryImport({ month, title, onDone }: { month: string; title: s
       <div className="flex items-start gap-3">
         <FileSpreadsheet className="w-5 h-5 text-primary shrink-0 mt-0.5" />
         <div className="text-sm flex-1">
-          <p className="font-medium">Get salaries from the salary Excel</p>
+          <p className="font-medium">Get everything from the salary Excel</p>
           <p className="text-gray-500 text-xs mt-1">
-            It needs a &quot;Staff Name&quot; and a &quot;Monthly Salary Amount&quot; column. Nothing is saved until you click Save. Salaries are used from {title} onwards, until you change them.
+            It needs a &quot;Staff Name&quot; and a &quot;Monthly Salary Amount&quot; column. Late circles, leave balance, office time and advance balance are read from its other tabs and columns. Nothing is saved until you click Save. Salaries are used from {title} onwards, until you change them.
           </p>
         </div>
         <input
@@ -99,6 +108,9 @@ export function SalaryImport({ month, title, onDone }: { month: string; title: s
                   <th className="px-2 text-left font-medium">Person in MailPilot</th>
                   <th className="px-2 text-right font-medium">Salary</th>
                   <th className="px-2 text-right font-medium">NPS</th>
+                  <th className="px-2 text-right font-medium">Small circles</th>
+                  <th className="px-2 text-right font-medium">Big circles</th>
+                  <th className="px-2 text-right font-medium">Leave balance</th>
                   <th className="px-2 text-right font-medium">Held days</th>
                   <th className="px-2 text-left font-medium">On that sheet</th>
                 </tr>
@@ -128,8 +140,11 @@ export function SalaryImport({ month, title, onDone }: { month: string; title: s
                     </td>
                     <td className="px-2 text-right tabular-nums">{rs(r.salary)}</td>
                     <td className="px-2 text-right tabular-nums">{r.nps ? rs(r.nps) : ''}</td>
+                    <td className="px-2 text-right tabular-nums">{r.circles ? `${r.circles.cfSmall} + ${r.circles.smallCircles}` : ''}</td>
+                    <td className="px-2 text-right tabular-nums">{r.circles ? `${r.circles.cfBig} + ${r.circles.bigCircles}` : ''}</td>
+                    <td className="px-2 text-right tabular-nums">{r.leaveBalance ?? ''}</td>
                     <td className="px-2 text-right tabular-nums">{r.hold ?? ''}</td>
-                    <td className="px-2 text-xs text-gray-500">{[r.advance ? `advance cut ${rs(r.advance)}` : null, r.remarks].filter(Boolean).join(' · ')}</td>
+                    <td className="px-2 text-xs text-gray-500">{[r.advance ? `advance cut ${rs(r.advance)}` : null, r.advanceLeft ? `${rs(r.advanceLeft)} still to recover` : null, r.remarks].filter(Boolean).join(' · ')}</td>
                   </tr>
                 ))}
               </tbody>
@@ -143,10 +158,19 @@ export function SalaryImport({ month, title, onDone }: { month: string; title: s
               </span>
             </label>
           )}
-          <p className="text-xs text-gray-500">People marked &quot;Not in MailPilot&quot; are saved too, but have no attendance or MIS, so no days are cut automatically. Advances are not copied — type this month&apos;s in the table.</p>
+          {preview.data.others.length > 0 && (
+            <label className="flex items-start gap-2 text-sm">
+              <input type="checkbox" checked={useOthers} onChange={(e) => setUseOthers(e.target.checked)} className="mt-1" />
+              <span>Also add &quot;Contractual and Other&quot;: {preview.data.others.map((o) => o.name).join(', ')}</span>
+            </label>
+          )}
+          <p className="text-xs text-gray-500">
+            Circles are shown as brought forward + {preview.data.circlesFrom ?? 'month'}. An advance still to recover is deducted every month at last month&apos;s amount; other advances are not repeated. People marked &quot;Not in MailPilot&quot; get their attendance from the Intimation Reports
+            by name. Bank details are not read.
+          </p>
           <div className="flex items-center gap-3">
             <button onClick={() => apply.mutate()} disabled={apply.isPending || !chosen.length} className="btn-primary text-sm flex items-center gap-2">
-              {apply.isPending && <Loader2 className="w-4 h-4 animate-spin" />} Save {chosen.length} salaries for {title}
+              {apply.isPending && <Loader2 className="w-4 h-4 animate-spin" />} Save {chosen.length} people for {title}
             </button>
             {apply.isError && <span className="text-sm text-red-600">{errText(apply.error, 'Could not save.')}</span>}
           </div>
