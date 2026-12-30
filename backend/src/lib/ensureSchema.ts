@@ -415,6 +415,21 @@ const STATEMENTS: { migration: string; sql: string }[] = [
 )` },
   { migration: "20261230170000_payroll_links", sql: `CREATE UNIQUE INDEX IF NOT EXISTS "PayrollLinks_companyId_month_key" ON "PayrollLinks"("companyId", "month")` },
   { migration: "20261230180000_hold_days", sql: `ALTER TABLE "SalaryEntry" ADD COLUMN IF NOT EXISTS "holdDays" DOUBLE PRECISION` },
+  { migration: "20261230190000_payroll_email", sql: `CREATE TABLE IF NOT EXISTS "PayrollEmail" (
+  "id" TEXT NOT NULL,
+  "companyId" TEXT NOT NULL,
+  "emails" TEXT NOT NULL,
+  "sendTime" TEXT NOT NULL,
+  "enabledAt" TIMESTAMP(3),
+  "lastMonth" TEXT,
+  "lastSentAt" TIMESTAMP(3),
+  "lastTryAt" TIMESTAMP(3),
+  "lastError" TEXT,
+  "updatedAt" TIMESTAMP(3) NOT NULL,
+  CONSTRAINT "PayrollEmail_pkey" PRIMARY KEY ("id")
+)` },
+  { migration: "20261230190000_payroll_email", sql: `CREATE UNIQUE INDEX IF NOT EXISTS "PayrollEmail_companyId_key" ON "PayrollEmail"("companyId")` },
+  { migration: "20261230200000_advance_details", sql: `ALTER TABLE "SalaryAdvance" ADD COLUMN IF NOT EXISTS "givenOn" TEXT, ADD COLUMN IF NOT EXISTS "recovered" DOUBLE PRECISION NOT NULL DEFAULT 0` },
 ];
 
 export async function ensureSchema(): Promise<void> {

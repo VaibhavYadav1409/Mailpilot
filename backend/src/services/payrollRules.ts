@@ -144,6 +144,15 @@ export interface AdvanceItem {
   amount: number;
   monthly: number;
   startMonth: string;
+  /** Paid back before startMonth (e.g. before MailPilot was used). */
+  recovered?: number;
+}
+export interface AdvanceMonth {
+  month: string;
+  /** Pending before this month's deduction. */
+  open: number;
+  deduct: number;
+  left: number;
 }
 
 /**
@@ -155,20 +164,21 @@ export function advanceFor(items: AdvanceItem[], typed: { month: string; advance
   const by = new Map(typed.map((t) => [t.month, t.advance]));
   const first = items.map((i) => i.startMonth).sort()[0];
   const now = by.get(month) ?? null;
-  const none = { amount: 0, start: null as string | null, open: 0, planned: 0, deduct: now ?? 0, left: 0 };
+  const none = { amount: 0, start: null as string | null, open: 0, planned: 0, deduct: now ?? 0, left: 0, finish: null as string | null, history: [] as AdvanceMonth[] };
   if (!first || first > month) return none;
   let left = 0;
   let amount = 0;
   let rate = 0;
   let start: string | null = null;
+  let history: AdvanceMonth[] = [];
   for (let m = first; ; m = nextMonth(m)) {
     // Paid back: what comes later is a new advance.
-    if (left === 0) [amount, rate, start] = [0, 0, null];
+    if (left === 0) [amount, rate, start, history] = [0, 0, null, []];
     for (const i of items) {
       if (i.startMonth !== m) continue;
       start ??= m;
       amount = r2(amount + i.amount);
-      left = r2(left + i.amount);
+      left = r2(left + Math.max(0, i.amount - (i.recovered ?? 0)));
       rate = r2(rate + i.monthly);
     }
     if (!start) {
@@ -181,7 +191,13 @@ export function advanceFor(items: AdvanceItem[], typed: { month: string; advance
     const deduct = Math.min(open, t ?? planned);
     if (t) rate = t;
     left = Math.max(0, r2(open - deduct));
-    if (m >= month) return { amount, start, open, planned, deduct, left };
+    history.push({ month: m, open, deduct, left });
+    if (m >= month) {
+      // The month the last rupee is paid back, at the present deduction.
+      let finish: string | null = null;
+      if (left > 0 && rate > 0 && left / rate <= 600) for (let n = Math.ceil(left / rate), f = m; n > 0; n--) finish = f = nextMonth(f);
+      return { amount, start, open, planned, deduct, left, finish, history };
+    }
   }
 }
 
@@ -227,9 +243,11 @@ export function computeSalary(i: SalaryInput) {
 /** What each column of the Payroll table means, in the same order — on the page and in the Excel. */
 export const payrollColumns = (monthDays: number, circleMonth: string): [string, string][] => [
   ["Sl. No", "Serial number inside the company. It starts from 1 again for every company."],
-  ["Advance amount", "You type it. The full advance the person took."],
+  ["Original advance", "You type it. The full advance the person took."],
+  ["Advance date", "You choose it. The day the advance was given."],
+  ["Advance pending", "What was still to be paid back before this month's salary. If some was already paid back before MailPilot, type the pending amount here."],
   ["Deduct each month", "You type it. Cut from the salary every month until the advance is paid back. Type 0 to skip one month."],
-  ["Advance left", "Advance amount − everything deducted up to this month."],
+  ["Balance", "Advance pending − this month's deduction. It becomes next month's pending."],
   ["NPS", "You type it. Cut from the salary every month."],
   ["Monthly salary", "You type it. The full salary for the month, before any cut."],
   ["Total working days", "Days in the month without Sundays, 2nd Saturday and holidays."],

@@ -7,7 +7,7 @@ import api from '@/services/api';
 import { DayStrip } from './DayStrip';
 import { EditCell } from './EditCell';
 import { cn } from '@/utils/cn';
-import { dayText, errText, rs, type EntryPatch, type SalaryData, type SalaryRow } from './salaryApi';
+import { dayText, errText, fullDate, monthEnd, monthYear, rs, type EntryPatch, type SalaryData, type SalaryRow } from './salaryApi';
 
 const num = (v: number | string | null) => v as number | null;
 
@@ -154,7 +154,7 @@ function Line({ label, children }: { label: string; children: React.ReactNode })
 }
 
 function Advances({ r, d, onDone }: { r: SalaryRow; d: SalaryData; onDone: () => Promise<unknown> }) {
-  const empty = { amount: '', monthly: '', startMonth: d.month, department: '', approvedBy: '' };
+  const empty = { amount: '', monthly: '', startMonth: d.month, givenOn: '', department: '', approvedBy: '' };
   const [f, setF] = useState(empty);
   const add = useMutation({
     mutationFn: async () => api.post('/mis/salary/advance', { personId: r.personId, employeeId: r.employeeId, ...f, amount: Number(f.amount), monthly: Number(f.monthly) }),
@@ -177,6 +177,8 @@ function Advances({ r, d, onDone }: { r: SalaryRow; d: SalaryData; onDone: () =>
         <p key={i.id} className="flex items-center gap-2">
           <span>
             {rs(i.amount)}{i.monthly > 0 && `, ${rs(i.monthly)} a month`} from {i.startMonth}
+            {i.givenOn && ` · given on ${fullDate(i.givenOn)}`}
+            {i.recovered > 0 && ` · ${rs(i.recovered)} paid back earlier`}
             {i.department && ` · ${i.department}`}
             {i.approvedBy && ` · approved by ${i.approvedBy}`}
           </span>
@@ -185,7 +187,30 @@ function Advances({ r, d, onDone }: { r: SalaryRow; d: SalaryData; onDone: () =>
           </button>
         </p>
       ))}
-      {r.advanceLedger.items.length > 0 && <p className="text-xs text-gray-500">Left after this month: {rs(r.advanceLedger.left)}</p>}
+      {r.advanceLedger.history.length > 0 && (
+        <table className="text-sm">
+          <thead>
+            <tr className="text-xs text-gray-500">
+              {['Date', 'Pending', 'Deducted', 'Balance'].map((h, i) => (
+                <th key={h} className={cn('font-medium pr-6 pb-1', i ? 'text-right' : 'text-left')}>
+                  {h}
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody className="tabular-nums">
+            {r.advanceLedger.history.map((h) => (
+              <tr key={h.month}>
+                <td className="pr-6 py-0.5">{fullDate(monthEnd(h.month))}</td>
+                <td className="pr-6 text-right">{rs(h.open)}</td>
+                <td className="pr-6 text-right text-red-600">{rs(h.deduct)}</td>
+                <td className="pr-6 text-right font-semibold">{rs(h.left)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+      {r.advanceLedger.finish && <p className="text-xs text-gray-500">At this deduction it is fully paid back in the {monthYear(r.advanceLedger.finish)} salary.</p>}
       <form
         onSubmit={(e) => {
           e.preventDefault();
@@ -195,7 +220,8 @@ function Advances({ r, d, onDone }: { r: SalaryRow; d: SalaryData; onDone: () =>
       >
         {field('amount', 'Advance ₹', 'number', 'w-24')}
         {field('monthly', 'Cut a month ₹', 'number', 'w-24')}
-        {field('startMonth', 'From', 'month', 'w-36')}
+        {field('givenOn', 'Advance date', 'date', 'w-36')}
+        {field('startMonth', 'Cut from', 'month', 'w-36')}
         {field('department', 'Department')}
         {field('approvedBy', 'Approved by')}
         <button disabled={add.isPending || !f.amount || !f.monthly} className="btn-secondary text-xs">

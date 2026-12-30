@@ -29,6 +29,9 @@ const NO_COMPANY = "COMPANY NOT SET";
 const CONTRACT_GROUP = "CONTRACTUAL AND OTHER";
 const fullDate = (d: string) => new Date(`${d}T00:00:00Z`).toLocaleDateString("en-GB", { day: "2-digit", month: "long", year: "numeric", timeZone: "UTC" });
 
+const monthYear = (m: string) => new Date(`${m}-01T00:00:00Z`).toLocaleDateString("en-GB", { month: "long", year: "numeric", timeZone: "UTC" });
+/** When the running advances were given: "05 December 2026". */
+const givenDates = (r: { advanceLedger: { items: { active: boolean; givenOn: string | null }[] } }) => r.advanceLedger.items.filter((i) => i.active && i.givenOn).map((i) => fullDate(i.givenOn!)).join(", ");
 const monthName = (month: string, style: "long" | "short" = "long") => new Date(`${month}-01T00:00:00Z`).toLocaleDateString("en-GB", { month: style, timeZone: "UTC" });
 
 // ---------------------------------------------------------------------------
@@ -135,7 +138,7 @@ async function salaryData(companyId: string, monthParam?: string, now = new Date
       leave,
       earlyLeaving: e?.earlyLeaving ?? null,
       typed: { cfMis: e?.cfMis ?? null, cfSmall: e?.cfSmall ?? null, cfBig: e?.cfBig ?? null, smallCircles: e?.smallCircles ?? null, bigCircles: e?.bigCircles ?? null, adjSmall: e?.adjSmall ?? null, adjBig: e?.adjBig ?? null, earlyComing: e?.earlyComing ?? null, cfEarly: e?.cfEarly ?? null, cfLeave: e?.cfLeave ?? null, fromBalance: e?.fromBalance ?? null, advance: e?.advance ?? null },
-      advanceLedger: { ...advance, items: myAdvances.map((x) => ({ id: x.id, amount: x.amount, monthly: x.monthly, startMonth: x.startMonth, department: x.department, approvedBy: x.approvedBy, note: x.note })) },
+      advanceLedger: { ...advance, items: myAdvances.map((x) => ({ id: x.id, amount: x.amount, recovered: x.recovered, givenOn: x.givenOn, active: !!advance.start && x.startMonth >= advance.start && x.startMonth <= month, monthly: x.monthly, startMonth: x.startMonth, department: x.department, approvedBy: x.approvedBy, note: x.note })) },
       note: e?.note ?? null,
       result: computeSalary(input),
       dayRate: input.salary === null ? null : r2(input.salary / monthDays),
@@ -216,6 +219,9 @@ async function salaryData(companyId: string, monthParam?: string, now = new Date
       nps: paidRows((r) => r.nps),
       advance: paidRows((r) => r.advance),
       net: sum((r) => r.result.net),
+      advancePeople: rows.filter((r) => r.advanceLedger.amount > 0).length,
+      advancePending: sum((r) => r.advanceLedger.open),
+      advanceBalance: sum((r) => r.advanceLedger.left),
     },
   };
   return { ...data, salary };
@@ -304,33 +310,48 @@ export async function setMisNeeded(companyId: string, actorId: string, employeeI
   await prisma.auditLog.create({ data: { companyId, employeeId: actorId, action: "MIS_NEEDED_CHANGED", metadata: { employeeId, needed } } });
 }
 
-export async function addAdvance(companyId: string, actorId: string, key: PersonKey, a: { amount: number; monthly: number; startMonth: string; department?: string | null; approvedBy?: string | null; note?: string | null }) {
+export async function addAdvance(companyId: string, actorId: string, key: PersonKey, a: { amount: number; monthly: number; startMonth: string; givenOn?: string | null; department?: string | null; approvedBy?: string | null; note?: string | null }) {
   if (!MONTH.test(a.startMonth)) throw new SalaryError(400, "Choose the first month of the deduction.");
   if (a.amount <= 0 || a.monthly <= 0) throw new SalaryError(400, "Type the advance amount and the monthly deduction.");
   const p = await findOrAddPerson(companyId, key);
-  await prisma.salaryAdvance.create({ data: { companyId, personId: p.id, amount: a.amount, monthly: Math.min(a.monthly, a.amount), startMonth: a.startMonth, department: a.department?.trim() || null, approvedBy: a.approvedBy?.trim() || null, note: a.note?.trim() || null } });
+  await prisma.salaryAdvance.create({ data: { companyId, personId: p.id, amount: a.amount, monthly: Math.min(a.monthly, a.amount), startMonth: a.startMonth, givenOn: a.givenOn || null, department: a.department?.trim() || null, approvedBy: a.approvedBy?.trim() || null, note: a.note?.trim() || null } });
   await prisma.auditLog.create({ data: { companyId, employeeId: actorId, action: "SALARY_ADVANCE_ADDED", metadata: { personId: p.id, name: p.name, startMonth: a.startMonth } } });
 }
 
-/** The "Advance amount" box: adds the advance, changes it, or (empty / 0) removes it. */
-export async function setAdvanceAmount(companyId: string, actorId: string, month: string, key: PersonKey, amount: number | null) {
+/** The advance boxes in the table: the original amount (empty / 0 removes the advance), what is pending, and its date. */
+export async function setAdvance(companyId: string, actorId: string, month: string, key: PersonKey, patch: { amount?: number | null; pending?: number | null; givenOn?: string | null }) {
   if (!MONTH.test(month)) throw new SalaryError(400, "Invalid month — use YYYY-MM.");
   const p = await findOrAddPerson(companyId, key);
   const [items, typed] = await Promise.all([
     prisma.salaryAdvance.findMany({ where: { companyId, personId: p.id } }),
     prisma.salaryEntry.findMany({ where: { companyId, personId: p.id, month: { lte: month } }, select: { month: true, advance: true } }),
   ]);
-  const { start } = advanceFor(items, typed, month);
-  const active = start ? items.filter((i) => i.startMonth >= start && i.startMonth <= month) : [];
+  const ledger = advanceFor(items, typed, month);
+  const active = ledger.start ? items.filter((i) => i.startMonth >= ledger.start! && i.startMonth <= month) : [];
   if (active.length > 1) throw new SalaryError(409, `${p.name} has ${active.length} advances. Open the person to change them.`);
-  if (!amount) {
-    if (!active.length) return;
-    await prisma.salaryAdvance.deleteMany({ where: { id: active[0].id, companyId } });
-    // No advance, so nothing to deduct for it this month either.
-    await prisma.salaryEntry.updateMany({ where: { companyId, personId: p.id, month }, data: { advance: null, updatedById: actorId } });
-  } else if (active.length) await prisma.salaryAdvance.updateMany({ where: { id: active[0].id, companyId }, data: { amount } });
-  else await prisma.salaryAdvance.create({ data: { companyId, personId: p.id, amount, monthly: 0, startMonth: month } });
-  await prisma.auditLog.create({ data: { companyId, employeeId: actorId, action: "SALARY_ADVANCE_CHANGED", metadata: { personId: p.id, name: p.name, month } } });
+  const one = active[0];
+  const change = (data: { amount?: number; recovered?: number; givenOn?: string | null }) => prisma.salaryAdvance.updateMany({ where: { id: one.id, companyId }, data });
+  if (patch.amount !== undefined) {
+    if (!patch.amount) {
+      if (!one) return;
+      await prisma.salaryAdvance.deleteMany({ where: { id: one.id, companyId } });
+      // No advance, so nothing to deduct for it this month either.
+      await prisma.salaryEntry.updateMany({ where: { companyId, personId: p.id, month }, data: { advance: null, updatedById: actorId } });
+    } else if (one) {
+      if (patch.amount <= one.recovered) throw new SalaryError(400, "The original advance must be more than what is already paid back.");
+      await change({ amount: patch.amount });
+    } else await prisma.salaryAdvance.create({ data: { companyId, personId: p.id, amount: patch.amount, monthly: 0, startMonth: month } });
+  } else {
+    if (!one) throw new SalaryError(400, "Type the original advance first.");
+    if (patch.pending !== undefined) {
+      const pending = patch.pending ?? ledger.open;
+      const recovered = r2(one.recovered + ledger.open - pending);
+      if (pending <= 0 || recovered < 0) throw new SalaryError(400, "Pending must be above 0 and not more than the original advance less what was deducted here.");
+      await change({ recovered });
+    }
+    if (patch.givenOn !== undefined) await change({ givenOn: patch.givenOn || null });
+  }
+  await prisma.auditLog.create({ data: { companyId, employeeId: actorId, action: "SALARY_ADVANCE_CHANGED", metadata: { personId: p.id, name: p.name, month, fields: Object.keys(patch) } } });
 }
 
 export async function removeAdvance(companyId: string, actorId: string, id: string) {
@@ -616,11 +637,11 @@ export async function applySalaryImport(companyId: string, actorId: string, mont
 // Excel: Payroll (everything in one line) + Advances + Rules + Attendance + MIS tabs
 // ---------------------------------------------------------------------------
 
-export async function salaryXlsx(companyId: string, month?: string): Promise<{ name: string; file: Buffer }> {
+export async function salaryXlsx(companyId: string, month?: string): Promise<{ name: string; file: Buffer; salary: Awaited<ReturnType<typeof getSalaryMonth>> }> {
   const { att, mis, salary } = await salaryData(companyId, month);
   const misTabs = circleBook(mis);
   misTabs.sheets = misTabs.sheets.map((sh) => ({ ...sh, name: sh.name.startsWith("MIS") ? sh.name : `MIS ${sh.name}` }));
-  return { name: `PAYROLL ${salary.month}.xlsx`, file: buildWorkbook(mergeBooks([salaryBook(salary), attendanceBook(att), misTabs])) };
+  return { salary, name: `PAYROLL ${salary.month}.xlsx`, file: buildWorkbook(mergeBooks([salaryBook(salary), attendanceBook(att), misTabs])) };
 }
 
 export function salaryBook(s: Awaited<ReturnType<typeof getSalaryMonth>>): XlsxBook {
@@ -632,9 +653,11 @@ export function salaryBook(s: Awaited<ReturnType<typeof getSalaryMonth>>): XlsxB
     ["Sl. No", 7, 2, (r) => r.sl],
     ["Name", 34, 1, (r) => r.name, "TOTAL"],
     ["Office time", 22, 1, (r) => r.shift ?? ""],
-    ["Advance amount", 11, 5, (r) => r.advanceLedger.amount, sum((r) => r.advanceLedger.amount)],
+    ["Original advance", 11, 5, (r) => r.advanceLedger.amount, sum((r) => r.advanceLedger.amount)],
+    ["Advance date", 14, 2, (r) => givenDates(r), `${s.totals.advancePeople} ${s.totals.advancePeople === 1 ? "person" : "people"}`],
+    ["Advance pending", 11, 5, (r) => r.advanceLedger.open, s.totals.advancePending],
     ["Advance deducted this month", 11, 5, (r) => r.advance, s.totals.advance],
-    ["Advance left", 10, 5, (r) => r.advanceLedger.left, sum((r) => r.advanceLedger.left)],
+    ["Advance balance", 11, 5, (r) => r.advanceLedger.left, sum((r) => r.advanceLedger.left)],
     ["NPS", 9, 5, (r) => r.nps ?? 0, s.totals.nps],
     ["Monthly salary", 12, 5, (r) => r.salary ?? "Not set", s.totals.salary],
     ["Total working days", 9, 2, (r) => (r.payableDays === null ? "" : s.workingDays)],
@@ -681,7 +704,8 @@ export function salaryBook(s: Awaited<ReturnType<typeof getSalaryMonth>>): XlsxB
     ["Amount cut", 11, 5, (r) => v(r.result.cutAmount), s.totals.cutAmount],
     ["ACTUAL SALARY", 14, 6, (r) => v(r.result.net), s.totals.net],
   ];
-  const adv = s.rows.flatMap((r) => r.advanceLedger.items.map((i) => ({ r, i })));
+  const adv = s.rows.filter((r) => r.advanceLedger.amount > 0);
+  const join = (r: Row, f: "department" | "approvedBy") => [...new Set(r.advanceLedger.items.filter((i) => i.active && i[f]).map((i) => i[f]))].join(", ");
   return {
     styles: [
       { bold: true, fill: "1F3A5F", color: "FFFFFF", border: true, align: "center", wrap: true },
@@ -717,12 +741,24 @@ export function salaryBook(s: Awaited<ReturnType<typeof getSalaryMonth>>): XlsxB
       {
         name: "Advances",
         rows: [
-          [{ v: "ADVANCE RECOVERY", s: 4 }],
+          [{ v: `ADVANCES — ${s.title.toUpperCase()}: ${adv.length} ${adv.length === 1 ? "PERSON" : "PEOPLE"}`, s: 4 }],
           [],
-          ["Name", "Advance", "Monthly deduction", "From month", "Department", "Approved by", "Note"].map((x) => ({ v: x, s: 0 })),
-          ...adv.map(({ r, i }) => [{ v: r.name, s: 1 }, { v: i.amount, s: 5 }, { v: i.monthly || r.advance, s: 5 }, { v: i.startMonth, s: 2 }, { v: i.department ?? "", s: 1 }, { v: i.approvedBy ?? "", s: 1 }, { v: i.note ?? "", s: 8 }]),
+          ["Sl. No", "Name", "Company", "Original advance", "Advance date", "Pending before this month", "Deducted this month", "Balance", "Paid back by", "Department", "Approved by"].map((x) => ({ v: x, s: 0 })),
+          ...adv.map((r, i) => [{ v: i + 1, s: 2 }, { v: r.name, s: 1 }, { v: r.company, s: 1 }, { v: r.advanceLedger.amount, s: 5 }, { v: givenDates(r), s: 2 }, { v: r.advanceLedger.open, s: 5 }, { v: r.advanceLedger.deduct, s: 5 }, { v: r.advanceLedger.left, s: 5 }, { v: r.advanceLedger.finish ? monthYear(r.advanceLedger.finish) : "", s: 2 }, { v: join(r, "department"), s: 1 }, { v: join(r, "approvedBy"), s: 1 }]),
+          ["", "TOTAL", "", sum((r) => r.advanceLedger.amount), "", s.totals.advancePending, sum((r) => r.advanceLedger.deduct), s.totals.advanceBalance, "", "", ""].map((x) => ({ v: x, s: 7 })),
+          [],
+          [{ v: "DATE-WISE", s: 4 }],
+          ["Sl. No", "Name", "Company", "Date", "Entry", "Pending before", "Deducted", "Balance"].map((x) => ({ v: x, s: 0 })),
+          ...adv.flatMap((r) => {
+            const who = [{ v: r.name, s: 1 }, { v: r.company, s: 1 }];
+            const l = r.advanceLedger;
+            return [
+              ...l.items.filter((i) => i.active).map((i) => [...who, { v: i.givenOn ? fullDate(i.givenOn) : "Date not set", s: 2 }, { v: `Advance given ₹${i.amount.toLocaleString("en-IN")}${i.recovered ? `, ₹${i.recovered.toLocaleString("en-IN")} paid back earlier` : ""}`, s: 1 }, { v: "", s: 5 }, { v: "", s: 5 }, { v: "", s: 5 }]),
+              ...l.history.map((h) => [...who, { v: fullDate(`${h.month}-${daysInMonth(h.month)}`), s: 2 }, { v: `${monthYear(h.month)} salary`, s: 1 }, { v: h.open, s: 5 }, { v: h.deduct, s: 5 }, { v: h.left, s: 5 }]),
+            ];
+          }).map((row, i) => [{ v: i + 1, s: 2 }, ...row]),
         ],
-        colWidths: [28, 12, 12, 12, 20, 20, 40],
+        colWidths: [7, 28, 30, 18, 44, 14, 14, 14, 16, 20, 20],
       },
       { name: "What columns mean", rows: [[{ v: "WHAT EACH COLUMN MEANS", s: 4 }], [], ...s.columns.map(([a, b]) => [{ v: a, s: 1 }, { v: b, s: 8 }])], colWidths: [30, 110] },
       { name: "Payroll rules", rows: [[{ v: "PAYROLL RULES", s: 4 }], [], ...s.rules.map((x, i) => [{ v: `${i + 1}. ${x}` }])], colWidths: [140] },

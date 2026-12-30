@@ -13,6 +13,7 @@ export function EditCell({
   edited,
   text,
   negative,
+  date,
   list,
   label,
   placeholder,
@@ -26,6 +27,8 @@ export function EditCell({
   text?: boolean;
   /** Numbers below zero are allowed. */
   negative?: boolean;
+  /** A day, as YYYY-MM-DD. */
+  date?: boolean;
   /** Suggestions while typing. */
   list?: string[];
   label: string;
@@ -45,7 +48,7 @@ export function EditCell({
   const save = async () => {
     const t = v.trim();
     if (t === shown) return;
-    const n = text ? t || null : t === '' ? null : Number(t.replace(/[₹,\s]/g, '').replace('−', '-'));
+    const n = text || date ? t || null : t === '' ? null : Number(t.replace(/[₹,\s]/g, '').replace('−', '-'));
     if (typeof n === 'number' && (!Number.isFinite(n) || (n < 0 && !negative))) return setState('bad');
     setState('saving');
     try {
@@ -62,10 +65,11 @@ export function EditCell({
     {list && <datalist id={listId}>{list.map((x) => <option key={x} value={x} />)}</datalist>}
     <input
       list={list ? listId : undefined}
+      type={date ? 'date' : 'text'}
       value={v}
       aria-label={label}
       title={edited && auto !== undefined ? `Typed by you. Automatic: ${auto}. Clear the box to go back.` : label}
-      inputMode={text || negative ? undefined : 'decimal'}
+      inputMode={text || date || negative ? undefined : 'decimal'}
       placeholder={placeholder}
       onChange={(e) => setV(e.target.value)}
       onFocus={(e) => e.target.select()}
@@ -79,7 +83,7 @@ export function EditCell({
       }}
       className={cn(
         'rounded-md border px-2 py-1 text-sm bg-transparent focus:outline-none focus:ring-2 focus:ring-primary/40',
-        text ? 'text-left' : 'text-right tabular-nums',
+        text || date ? 'text-left' : 'text-right tabular-nums',
         edited ? 'border-blue-400 bg-blue-50 dark:bg-blue-950/40 font-semibold' : 'border-gray-200 dark:border-gray-700',
         state === 'saving' && 'opacity-50',
         state === 'bad' && 'border-red-500 ring-1 ring-red-400',

@@ -1,4 +1,5 @@
 import cron from "node-cron";
+import { runDuePayrollEmails } from "./services/payrollEmail";
 import { prisma } from "./lib/db";
 import { syncEmployeeInbox } from "./services/emailSync";
 import { runDailyAnalyticsRollup } from "./services/analyticsEngine";
@@ -288,6 +289,8 @@ export function startScheduler() {
   cron.schedule("20 */6 * * *", () => void retryRevokedAccounts().then((r) => r.tried && console.log(`[MailRecovery] tried ${r.tried}, recovered ${r.recovered}`)).catch((e) => console.error("[Scheduler] mail recovery failed:", e)), { timezone: "UTC" });
   // Custom emails to everyone that are scheduled for later: checked every minute.
   cron.schedule("* * * * *", () => void runDueCompanyEmails().catch((e) => console.error("[Scheduler] company email failed:", e)), { timezone: "UTC" });
+  // The salary sheet, on the last working day of every month.
+  cron.schedule("*/5 * * * *", () => void runDuePayrollEmails().catch((e) => console.error("[Scheduler] payroll email failed:", e)), { timezone: "UTC" });
   cron.schedule("*/5 * * * *", () => void runDueMisEmails().catch((e) => console.error("[Scheduler] MIS email failed:", e)), { timezone: "UTC" });
 
   // Stuck-Task Red Flag: the daily run at the MIS deadline (12:00 PM), and reminders waiting for their box.

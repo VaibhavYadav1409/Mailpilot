@@ -59,7 +59,7 @@ import { buildXlsx } from "../src/lib/xlsx";
 import { attendanceFor } from "../src/services/attendance";
 import { leaveAndPresent } from "../src/services/misLeave";
 import { advanceFor, leaveBalanceFor, circlesFor, circleSum, computeSalary, daysInMonth } from "../src/services/payrollRules";
-import { getSalaryMonth, linkSalaryRows, parseSalaryFile, salaryBook, savePayrollLinks, setAdvanceAmount } from "../src/services/salary";
+import { getSalaryMonth, linkSalaryRows, parseSalaryFile, salaryBook, savePayrollLinks, setAdvance } from "../src/services/salary";
 
 const base = { salary: 31000, monthDays: 31, paidAuto: 2, unpaidLeave: 1, absent: 1, halfDays: 0, weeklyOffs: 0, misDays: 1, smallDays: 0, bigDays: 0, paidLeave: null, freeLeave: null, fromBalance: null, otherDays: null, heldBefore: 0, holdDays: null, daysCut: null, nps: null, advance: 0 };
 const NONE = { salary: null, nps: null, paidLeave: null, freeLeave: null, fromBalance: null, otherDays: null, daysCut: null, advance: null, note: null, smallCircles: null, bigCircles: null, cfSmall: null, cfBig: null, adjSmall: null, adjBig: null, earlyComing: null, cfEarly: null, earlyLeaving: null, cfLeave: null };
@@ -111,9 +111,14 @@ describe("advance recovery", () => {
   const item = { amount: 5000, monthly: 2000, startMonth: "2026-12" };
   it("the instalment every month until nothing is left", () => {
     expect(advanceFor([item], [], "2026-11").deduct).toBe(0);
-    expect(advanceFor([item], [], "2026-12")).toEqual({ amount: 5000, start: "2026-12", open: 5000, planned: 2000, deduct: 2000, left: 3000 });
+    expect(advanceFor([item], [], "2026-12")).toMatchObject({ amount: 5000, start: "2026-12", open: 5000, planned: 2000, deduct: 2000, left: 3000 });
     expect(advanceFor([item], [], "2027-02")).toMatchObject({ amount: 5000, open: 1000, planned: 1000, deduct: 1000, left: 0 });
     expect(advanceFor([item], [], "2027-03").deduct).toBe(0);
+  });
+  it("keeps a month-wise history, and says when it ends", () => {
+    const a = advanceFor([{ amount: 10000, recovered: 2000, monthly: 3000, startMonth: "2026-12" }], [], "2027-01");
+    expect(a).toMatchObject({ amount: 10000, open: 5000, left: 2000, finish: "2027-02" });
+    expect(a.history).toEqual([{ month: "2026-12", open: 8000, deduct: 3000, left: 5000 }, { month: "2027-01", open: 5000, deduct: 3000, left: 2000 }]);
   });
   it("a month typed by HR counts instead", () => expect(advanceFor([item], [{ month: "2026-12", advance: 0 }], "2027-01")).toMatchObject({ open: 5000, deduct: 2000 }));
   it("a deduction typed in the table stays for the next months, and never takes more than is left", () => {
@@ -172,7 +177,7 @@ describe("the month's links", () => {
 });
 
 describe("the Advance amount box", () => {
-  const set = (amount: number | null, month = "2026-12") => setAdvanceAmount("c", "me", month, { personId: "p1" }, amount);
+  const set = (amount: number | null, month = "2026-12") => setAdvance("c", "me", month, { personId: "p1" }, { amount });
   beforeEach(() => {
     vi.clearAllMocks();
     db.people = [{ id: "p1", name: "Asha Test" }];
@@ -182,12 +187,21 @@ describe("the Advance amount box", () => {
   it("adds, changes and removes the advance", async () => {
     await set(8000);
     expect(prisma.salaryAdvance.create).toHaveBeenCalledWith({ data: { companyId: "c", personId: "p1", amount: 8000, monthly: 0, startMonth: "2026-12" } });
-    db.advances = [{ id: "x", amount: 8000, monthly: 0, startMonth: "2026-12" }];
+    db.advances = [{ id: "x", recovered: 0, amount: 8000, monthly: 0, startMonth: "2026-12" }];
     await set(9000, "2027-01");
     expect(prisma.salaryAdvance.updateMany).toHaveBeenCalledWith({ where: { id: "x", companyId: "c" }, data: { amount: 9000 } });
     await set(null);
     expect(prisma.salaryAdvance.deleteMany).toHaveBeenCalledWith({ where: { id: "x", companyId: "c" } });
     expect(prisma.salaryEntry.updateMany).toHaveBeenCalled();
+  });
+  it("pending and date: what was paid back before MailPilot", async () => {
+    await expect(setAdvance("c", "me", "2026-12", { personId: "p1" }, { pending: 100 })).rejects.toThrow("original advance first");
+    db.advances = [{ id: "x", recovered: 0, amount: 10000, monthly: 2000, startMonth: "2026-12" }];
+    await setAdvance("c", "me", "2027-01", { personId: "p1" }, { pending: 6000 }); // 8000 was pending in January
+    expect(prisma.salaryAdvance.updateMany).toHaveBeenLastCalledWith({ where: { id: "x", companyId: "c" }, data: { recovered: 2000 } });
+    await expect(setAdvance("c", "me", "2026-12", { personId: "p1" }, { pending: 12000 })).rejects.toThrow("Pending");
+    await setAdvance("c", "me", "2026-12", { personId: "p1" }, { givenOn: "2026-11-05" });
+    expect(prisma.salaryAdvance.updateMany).toHaveBeenLastCalledWith({ where: { id: "x", companyId: "c" }, data: { givenOn: "2026-11-05" } });
   });
   it("a paid-back advance is left alone; two running ones are changed inside the person", async () => {
     db.advances = [{ id: "x", amount: 1000, monthly: 1000, startMonth: "2026-10" }];
@@ -251,6 +265,14 @@ describe("salary month", () => {
     const tab = salaryBook(s).sheets[0].rows as { v: string }[][];
     expect(tab[1][0].v).toContain("01 December 2026 to 31 December 2026");
     expect(tab[3][1].v).toBe("ALPHA LTD (1)");
+  });
+  it("the Advances tab counts the people and lists every date", async () => {
+    db.advances = [{ id: "x", personId: "p1", amount: 10000, recovered: 2000, givenOn: "2026-10-05", monthly: 3000, startMonth: "2026-12", department: "Dealing", approvedBy: null }];
+    const s = await getSalaryMonth("c", "2026-12");
+    db.advances = [];
+    expect(s.totals).toMatchObject({ advancePeople: 1, advancePending: 8000, advanceBalance: 7900 }); // ₹100 typed for December
+    const text = JSON.stringify(salaryBook(s).sheets[1].rows);
+    for (const t of ["1 PERSON", "05 October 2026", "paid back earlier", "31 December 2026", "December 2026 salary"]) expect(text).toContain(t);
   });
   it("the Excel ends with the actual salary and has the same width in every row", async () => {
     const rows = salaryBook(await getSalaryMonth("c", "2026-12")).sheets[0].rows;

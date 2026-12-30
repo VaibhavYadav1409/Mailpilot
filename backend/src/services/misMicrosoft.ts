@@ -318,7 +318,7 @@ export async function readWorkbook(
  */
 export async function sendGraphMail(
   token: string,
-  msg: { to: string[]; cc?: string[]; subject: string; html: string; replyTo?: string | null },
+  msg: { to: string[]; cc?: string[]; subject: string; html: string; replyTo?: string | null; attachments?: { name: string; content: Buffer }[] },
   attempt = 0,
 ): Promise<void> {
   const addr = (a: string) => ({ emailAddress: { address: a } });
@@ -331,6 +331,8 @@ export async function sendGraphMail(
         body: { contentType: "HTML", content: msg.html },
         toRecipients: msg.to.map(addr),
         ...(msg.cc?.length ? { ccRecipients: msg.cc.map(addr) } : {}),
+        // Up to about 3 MB in all: larger files need an upload session.
+        ...(msg.attachments?.length ? { attachments: msg.attachments.map((a) => ({ "@odata.type": "#microsoft.graph.fileAttachment", name: a.name, contentBytes: a.content.toString("base64") })) } : {}),
         ...(msg.replyTo ? { replyTo: [addr(msg.replyTo)] } : {}),
       },
       saveToSentItems: true,

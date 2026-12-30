@@ -837,12 +837,28 @@ model PayrollLinks {
   @@unique([companyId, month])
 }
 
+// The payroll Excel emailed on the last working day of every month (services/payrollEmail.ts).
+model PayrollEmail {
+  id         String    @id @default(uuid())
+  companyId  String    @unique
+  emails     String    @db.Text // comma separated
+  sendTime   String    // HH:mm IST
+  enabledAt  DateTime? // null = off
+  lastMonth  String?   // last month sent by itself
+  lastSentAt DateTime?
+  lastTryAt  DateTime?
+  lastError  String?   @db.Text
+  updatedAt  DateTime  @updatedAt
+}
+
 // Money taken in advance, recovered from the salary every month from startMonth.
 model SalaryAdvance {
   id         String   @id @default(uuid())
   companyId  String
   personId   String
-  amount     Float    // still to recover at the start of startMonth
+  amount     Float    // the original advance
+  recovered  Float    @default(0) // paid back before startMonth
+  givenOn    String?  // YYYY-MM-DD
   monthly    Float    // agreed monthly deduction
   startMonth String   // YYYY-MM
   department String?

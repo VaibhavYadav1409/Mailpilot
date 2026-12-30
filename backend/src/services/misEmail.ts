@@ -183,12 +183,13 @@ export interface OutMail {
   subject: string;
   html: string;
   text: string;
+  attachments?: { name: string; content: Buffer }[];
 }
 
 export async function deliver(companyId: string, msg: OutMail): Promise<void> {
   const d = driver();
   if (d === "console") {
-    console.log(`[MIS email:console] To: ${msg.to.join(", ")} | Subject: ${msg.subject}\n${msg.text}`);
+    console.log(`[MIS email:console] To: ${msg.to.join(", ")} | Subject: ${msg.subject}${msg.attachments?.map((a) => ` | Attached: ${a.name} (${a.content.length} bytes)`).join("") ?? ""}\n${msg.text}`);
     return;
   }
   if (d === "brevo") {
@@ -204,6 +205,7 @@ export async function deliver(companyId: string, msg: OutMail): Promise<void> {
         subject: msg.subject,
         htmlContent: msg.html,
         textContent: msg.text,
+        ...(msg.attachments?.length ? { attachment: msg.attachments.map((a) => ({ name: a.name, content: a.content.toString("base64") })) } : {}),
       }),
     });
     if (!res.ok) throw new MisEmailError(res.status, `Brevo couldn't send the email: ${(await res.text()).slice(0, 300)}`);
@@ -1005,5 +1007,5 @@ export async function recentEmailLog(companyId: string, limit = 200) {
       (e) => [e.id, `${e.firstName} ${e.lastName}`.trim()],
     ),
   );
-  return rows.map((r) => ({ ...r, createdAt: r.createdAt.toISOString(), name: r.employeeId ? names.get(r.employeeId) ?? null : "HR summary" }));
+  return rows.map((r) => ({ ...r, createdAt: r.createdAt.toISOString(), name: r.employeeId ? names.get(r.employeeId) ?? null : r.kind === "PAYROLL" ? "Salary sheet" : "HR summary" }));
 }

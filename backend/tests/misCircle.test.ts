@@ -184,7 +184,9 @@ describe("circleWorkbook", () => {
     };
     const buf = c.circleWorkbook(data, { generatedAt: new Date("2026-10-25T05:00:00Z") });
     expect(buf.subarray(0, 2).toString()).toBe("PK");
-    for (let i = 1; i <= 6; i++) expect(buf.includes(Buffer.from(`xl/worksheets/sheet${i}.xml`))).toBe(true);
+    const files = (await import("../src/lib/xlsxRead")).unzip(buf);
+    for (let i = 1; i <= 6; i++) expect(files.has(`xl/worksheets/sheet${i}.xml`)).toBe(true);
+    const all = Buffer.concat([...files.values()]);
     for (const t of [
       "Salary Deduction",
       "Circle Sheet",
@@ -201,7 +203,7 @@ describe("circleWorkbook", () => {
       "09-10-2026 09:30 AM", // filled late
       "Mahatma Gandhi Jayanti",
     ])
-      expect(buf.includes(Buffer.from(t)), t).toBe(true);
+      expect(all.includes(Buffer.from(t)), t).toBe(true);
     if (process.env.CIRCLE_XLSX_OUT) (await import("node:fs")).writeFileSync(process.env.CIRCLE_XLSX_OUT, buf);
   });
 });

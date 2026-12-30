@@ -60,7 +60,7 @@ export interface SalaryRow {
   leave: { open: number; available: number; auto: number; used: number; earned: number; close: number } | null;
   earlyLeaving: number | null;
   typed: Record<'cfMis' | 'cfSmall' | 'cfBig' | 'smallCircles' | 'bigCircles' | 'adjSmall' | 'adjBig' | 'earlyComing' | 'cfEarly' | 'cfLeave' | 'fromBalance' | 'advance', number | null>;
-  advanceLedger: { amount: number; start: string | null; open: number; planned: number; deduct: number; left: number; items: { id: string; amount: number; monthly: number; startMonth: string; department: string | null; approvedBy: string | null; note: string | null }[] };
+  advanceLedger: { amount: number; start: string | null; open: number; planned: number; deduct: number; left: number; finish: string | null; history: { month: string; open: number; deduct: number; left: number }[]; items: { id: string; amount: number; recovered: number; givenOn: string | null; active: boolean; monthly: number; startMonth: string; department: string | null; approvedBy: string | null; note: string | null }[] };
   note: string | null;
   result: { leaveDays: number; approved: number; absentDays: number; freeLeave: number; fromBalance: number; attendanceDays: number; allDays: number; autoDays: number; daysCut: number; cutAmount: number | null; net: number | null };
   cells: { date: string; att: string | null; note: string | null; mis: string | null }[] | null;
@@ -100,6 +100,9 @@ export interface SalaryData {
     nps: number;
     advance: number;
     net: number;
+    advancePeople: number;
+    advancePending: number;
+    advanceBalance: number;
   };
 }
 
@@ -107,4 +110,7 @@ export const rs = (n: number | null) => (n === null ? '—' : `₹${n.toLocaleSt
 export const errText = (e: unknown, fallback: string) => (e as { response?: { data?: { error?: string } } })?.response?.data?.error ?? fallback;
 export const keyOf = (r: Pick<SalaryRow, 'personId' | 'employeeId'>) => r.employeeId ?? r.personId ?? '';
 export const fullDate = (d: string) => new Date(`${d}T00:00:00Z`).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' });
+export const monthYear = (m: string) => new Date(`${m}-01T00:00:00Z`).toLocaleDateString('en-GB', { month: 'long', year: 'numeric', timeZone: 'UTC' });
+/** Last day of a month: the day its salary is for. */
+export const monthEnd = (m: string) => new Date(Date.UTC(Number(m.slice(0, 4)), Number(m.slice(5, 7)), 0)).toISOString().slice(0, 10);
 export const dayText = (d: string) => new Date(`${d}T00:00:00Z`).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', timeZone: 'UTC' });
