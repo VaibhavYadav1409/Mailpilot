@@ -11,12 +11,14 @@
 export const SMALL_PER_DAY = 5;
 export const BIG_PER_DAY = 3;
 export const WAIVED_CIRCLES = 1;
-/** Leave the company gives everyone each month: taken off approved leave + absent. */
+/** Leave the company gives each month, for approved leave only. */
 export const FREE_LEAVE = 1;
-/** Unused free leave is kept from this month on… */
-export const LEAVE_EARN_FROM = "2026-12";
-/** …and the balance is used for leave days by itself from this month on (before: only what HR types). */
-export const LEAVE_AUTO_FROM = "2027-01";
+/**
+ * The payroll's first month here. Opening figures (leave balance, circles
+ * brought forward) are typed in this month only; after it every opening is the
+ * month before's closing, so it can't be typed wrong.
+ */
+export const PAYROLL_START = "2026-12";
 
 export const r2 = (n: number) => Math.round(n * 100) / 100;
 
@@ -81,61 +83,52 @@ export function circlesFor(entries: CircleEntry[], month: string) {
 /** One person's leave in a month, from attendance. */
 export interface LeaveDays {
   present: number;
+  /** Days covered by an advance leave application. */
   paidAuto: number;
+  /** Leave without an advance application = absent. */
   unpaidLeave: number;
   absent: number;
   halfDays: number;
 }
-export interface LeaveTyped {
-  paidLeave: number | null;
-  freeLeave: number | null;
-  fromBalance: number | null;
-}
 
 /**
- * Leave of a month (30 Dec 2026): approved leave and absent days together. The
- * company gives 1 day as a concession, then the leave balance is used, and the
- * rest is cut — also when the leave was approved.
+ * Leave of a month (30 Dec 2026). Approved leave (a name under "Advance Leave
+ * application received") is covered by the company's 1 free day, then by the
+ * leave balance; the rest is cut. Absent days get neither: all cut.
  */
-export function splitLeave(i: Omit<LeaveDays, "present"> & LeaveTyped) {
-  const leaveDays = r2(i.paidAuto + i.unpaidLeave + i.absent + i.halfDays / 2);
-  const approved = Math.min(leaveDays, i.paidLeave ?? i.paidAuto);
-  const absentDays = r2(leaveDays - approved);
-  const freeLeave = Math.min(leaveDays, i.freeLeave ?? FREE_LEAVE);
-  const fromBalance = Math.min(r2(leaveDays - freeLeave), i.fromBalance ?? 0);
-  return { leaveDays, approved, absentDays, freeLeave, fromBalance, attendanceDays: r2(leaveDays - freeLeave - fromBalance) };
+export function splitLeave(i: Omit<LeaveDays, "present">, openBalance: number) {
+  const approved = i.paidAuto;
+  const absentDays = r2(i.unpaidLeave + i.absent + i.halfDays / 2);
+  const freeLeave = Math.min(approved, FREE_LEAVE);
+  const fromBalance = Math.min(r2(approved - freeLeave), Math.max(0, openBalance));
+  return { approved, absentDays, freeLeave, fromBalance, attendanceDays: r2(approved - freeLeave - fromBalance + absentDays) };
 }
 
-/** First month needed to know the leave balance of `month`: where HR last typed it, or where it all began. */
+/** First month needed to know the leave balance of `month`: where HR typed it, or the payroll's first month. */
 export const leaveStart = (typed: { month: string; cfLeave: number | null }[], month: string) =>
-  typed.filter((t) => t.month <= month && t.cfLeave !== null).map((t) => t.month).sort().at(-1) ?? LEAVE_EARN_FROM;
+  typed.filter((t) => t.month <= month && t.cfLeave !== null).map((t) => t.month).sort().at(-1) ?? PAYROLL_START;
 
 /**
- * Leave balance for `month`. Someone who came on every working day keeps that
- * month's free leave: closing = opening − used + earned, and that is next
- * month's opening unless HR types another.
- * Below zero = more leave taken than earned: nothing can be used until earned
- * leave brings it above zero; the month's own free leave still counts.
+ * Leave balance for `month`:
+ *   available = opening + 1 free day (not given to someone who was only absent)
+ *   closing   = available − approved leave taken, and is next month's opening.
+ * So whoever comes on every working day keeps the free day. An opening below
+ * zero can't be used, but the free day still counts.
  * null = nothing known (no attendance and nothing typed).
  */
-export function leaveBalanceFor(typed: ({ month: string; cfLeave: number | null } & LeaveTyped)[], days: (month: string) => LeaveDays | null, month: string) {
+export function leaveBalanceFor(typed: { month: string; cfLeave: number | null }[], days: (month: string) => LeaveDays | null, month: string) {
   const by = new Map(typed.map((t) => [t.month, t]));
   const start = leaveStart(typed, month);
   if (month < start || (!days(month) && !by.get(start)?.cfLeave)) return null;
   let open = 0;
   for (let m = start; ; m = nextMonth(m)) {
-    const t = by.get(m);
     const d = days(m);
-    open = t?.cfLeave ?? open;
-    const own = { paidLeave: t?.paidLeave ?? null, freeLeave: t?.freeLeave ?? null };
-    const leave = { ...(d ?? { paidAuto: 0, unpaidLeave: 0, absent: 0, halfDays: 0 }), ...own };
-    /** What the balance covers when HR types nothing. */
-    const auto = m >= LEAVE_AUTO_FROM ? splitLeave({ ...leave, fromBalance: Math.max(0, open) }).fromBalance : 0;
-    const used = splitLeave({ ...leave, fromBalance: t?.fromBalance ?? auto }).fromBalance;
-    const free = own.freeLeave ?? FREE_LEAVE;
-    const earned = m >= LEAVE_EARN_FROM && d && d.present > 0 && splitLeave({ ...leave, fromBalance: 0 }).leaveDays === 0 ? free : 0;
-    const close = r2(open - used + earned);
-    if (m >= month) return { open, available: r2(Math.max(0, open) + free), auto, used, earned, close };
+    open = by.get(m)?.cfLeave ?? open;
+    const l = splitLeave(d ?? { paidAuto: 0, unpaidLeave: 0, absent: 0, halfDays: 0 }, open);
+    const free = l.approved === 0 && l.absentDays > 0 ? 0 : FREE_LEAVE;
+    const earned = d && d.present > 0 && l.approved + l.absentDays === 0 ? FREE_LEAVE : 0;
+    const close = r2(open - l.fromBalance + earned);
+    if (m >= month) return { open, available: r2(Math.max(0, open) + free), used: l.fromBalance, earned, close };
     open = close;
   }
 }
@@ -201,83 +194,70 @@ export function advanceFor(items: AdvanceItem[], typed: { month: string; advance
   }
 }
 
-export interface SalaryInput {
+export interface SalaryInput extends Omit<LeaveDays, "present"> {
   salary: number | null;
   /** Calendar days of the month: one day's salary = salary ÷ this. */
   monthDays: number;
-  /** Days covered by an advance leave application. */
-  paidAuto: number;
-  /** Leave without an advance application. */
-  unpaidLeave: number;
-  absent: number;
-  halfDays: number;
+  /** Leave balance at the start of the month. */
+  openBalance: number;
   /** Weekly offs inside continuous leave. */
   weeklyOffs: number;
   misDays: number;
   smallDays: number;
   bigDays: number;
-  /** Typed by HR; null = automatic. paidLeave = how many of the leave days are approved. */
-  paidLeave: number | null;
-  freeLeave: number | null;
-  fromBalance: number | null;
+  /** Typed by HR. */
   otherDays: number | null;
   /** Put on hold last month: cut now. */
   heldBefore: number;
   /** Put on hold this month: cut next month instead. */
   holdDays: number | null;
+  /** HR's own number of days; null = automatic. */
   daysCut: number | null;
   nps: number | null;
   advance: number;
 }
 
 export function computeSalary(i: SalaryInput) {
-  const leave = splitLeave(i);
-  const allDays = r2(leave.attendanceDays + i.weeklyOffs + i.misDays + i.smallDays + i.bigDays + (i.otherDays ?? 0) + i.heldBefore);
+  const leave = splitLeave(i, i.openBalance);
+  /** Leave deduction: leave and absent days not covered, and weekly offs inside them. */
+  const leaveCut = r2(leave.attendanceDays + i.weeklyOffs);
+  const allDays = r2(leaveCut + i.misDays + i.smallDays + i.bigDays + (i.otherDays ?? 0) + i.heldBefore);
   const autoDays = r2(Math.max(0, allDays - (i.holdDays ?? 0)));
   const daysCut = i.daysCut ?? autoDays;
   const cutAmount = i.salary === null ? null : Math.min(i.salary, Math.round((i.salary / i.monthDays) * daysCut));
   const net = i.salary === null || cutAmount === null ? null : Math.round(i.salary - cutAmount - (i.nps ?? 0) - i.advance);
-  return { ...leave, allDays, autoDays, daysCut, cutAmount, net };
+  return { ...leave, leaveCut, allDays, autoDays, daysCut, cutAmount, net };
 }
 
 /** What each column of the Payroll table means, in the same order — on the page and in the Excel. */
 export const payrollColumns = (monthDays: number, circleMonth: string): [string, string][] => [
   ["Sl. No", "Serial number inside the company. It starts from 1 again for every company."],
-  ["Original advance", "You type it. The full advance the person took."],
-  ["Advance date", "You choose it. The day the advance was given."],
-  ["Advance pending", "What was still to be paid back before this month's salary. If some was already paid back before MailPilot, type the pending amount here."],
-  ["Deduct each month", "You type it. Cut from the salary every month until the advance is paid back. Type 0 to skip one month."],
-  ["Balance", "Advance pending − this month's deduction. It becomes next month's pending."],
+  ["Advance: start of month", "What the person still owes before this month's salary. Typed once, for a new advance; after that it is last month's closing."],
+  ["Advance: deducted", "Cut from this month's salary. Typed once; it repeats every month until the advance is paid back. Type 0 to skip one month."],
+  ["Advance: closing", "Start of month − deducted. It becomes next month's start."],
   ["NPS", "You type it. Cut from the salary every month."],
   ["Monthly salary", "You type it. The full salary for the month, before any cut."],
   ["Total working days", "Days in the month without Sundays, 2nd Saturday and holidays."],
   ["Payable days", "Days the person was present (late, work from home and on duty count; a half day = ½)."],
-  ["Unpaid leave", "Total days cut from the salary = leave cut + weekly off cut + MIS cut + small circle cut + big circle cut + other days + hold from last month − hold. You can type your own number."],
-  ["Approved leave", 'Days covered by "Advance Leave application received" on an Intimation Report. Only the 1 day concession is free; the rest is cut.'],
-  ["Absent", "Days absent, or on leave without an advance application (half day = ½)."],
+  ["Unpaid leave", "Total days cut from the salary = leave deduction + MIS cut + small circle cut + big circle cut (and hold or other days, if any)."],
   ["MIS approved", "Days the MIS was filled properly."],
   ["MIS not approved (red)", "Days with a red circle: MIS not filled, or not filled properly."],
-  ["MIS brought forward", "Red circles left over from last month. Automatic from January 2027; type it for December 2026 if there are any."],
+  ["MIS brought forward", "Red circles left over from last month."],
   ["MIS cut", "Brought forward + this month's red circles. Every 5 = 1 day."],
   ["MIS carry forward", "Red circles left over after the cut. They are added to next month's."],
   ["Small late circles", `Brought forward + ${circleMonth} − 1 waived. Every 5 = 1 day cut; the rest is carried forward.`],
   ["Big late circles", `Brought forward + ${circleMonth} − 1 waived. Every 3 = 1 day cut; the rest is carried forward.`],
-  ["Concession (free leave)", "1 day a month from the company for everyone, taken off approved leave + absent."],
-  ["Leave cut", "Approved leave + absent − concession − days used from the leave balance."],
-  ["Weekly off cut", "Sunday / weekly off in the middle of continuous leave."],
-  ["Leave balance: opening", "Leaves pending from earlier months, without this month's free leave. Type it once; after that it comes from last month's closing balance. Below zero = more leave taken than earned."],
-  ["Leave balance: available", "Leaves the person can take this month without a cut: opening balance (if above zero) + this month's free leave."],
-  ["Leave balance: used", "Leave days covered by the opening balance after the concession. Automatic from January 2027; for December 2026 you type it."],
-  ["Leave balance: earned", "This month's free leave, kept because the person came on every working day."],
-  ["Leave balance: closing", "Opening − used + earned. It becomes next month's opening balance."],
-  ["Hold from last month", "Days put on hold last month. They are cut now."],
-  ["Hold", "You type it. Days not cut this month; they are cut next month by themselves."],
-  ["Other days", "You type it. Extra days to cut, e.g. held from last month."],
+  ["Opening balance", "Leaves pending from last month. Typed only in December 2026; after that it is last month's closing balance."],
+  ["Available", "Opening balance + this month's 1 free day. The free day is not given to someone who was only absent. An opening below zero counts as 0 here."],
+  ["Leave availed", 'Approved leave taken: days covered by "Advance Leave application received" on an Intimation Report.'],
+  ["Absent", "Days absent, or on leave without an advance application (half day = ½)."],
+  ["Closing balance", "Available − leave availed. It becomes next month's opening balance."],
+  ["Deduction", "Days cut for leave: approved leave above the available balance + every absent day + weekly offs in the middle of continuous leave."],
   ["MIS sheet", "Link to the month's MIS / circle sheet (small and big circles). A new one is attached every month."],
   ["Query form", "Link to the form for queries and corrections, e.g. leave was intimated but the person came. It stays for the next months until you change it."],
   ["One day's salary", `Monthly salary ÷ ${monthDays} (days in this month).`],
   ["Amount cut", "One day's salary × unpaid leave."],
-  ["Actual salary", "Monthly salary − amount cut − NPS − advance deduction."],
+  ["Actual salary", "Monthly salary − amount cut − NPS − advance deducted."],
 ];
 
 /** The rules in words — on the Payroll page and in the Excel. */
@@ -285,9 +265,11 @@ export const PAYROLL_RULES = [
   "One day's salary = monthly salary ÷ the days in that month (31, 30 or 28/29).",
   'Approved leave = days covered by "Advance Leave application received" on any Intimation Report, also when the day\'s own report lists the person.',
   "Absent = absent, or on leave without an advance application. Half day = ½ day.",
-  "The company gives everyone 1 leave a month as a concession. It covers 1 day of approved leave or absence; every other day is cut, also when the leave was approved (approved 3 days = 2 days cut).",
-  "Leave balance: whoever comes on every working day of a month keeps that month's free leave for later. From January 2027 leave days are covered first by the month's concession, then by the leave balance; only the rest is cut.",
-  "Continuous leave over a weekly off (e.g. Saturday, Sunday, Monday): the weekly off is cut too, whether the leave is approved or not. The 1 free leave does not cover it.",
+  "1 day a month is free, only for approved leave. More approved leave is taken from the leave balance; what is above the balance is cut.",
+  "No free day for absent days: a name that is only in the Intimation part of the report, without an advance application, is cut for every day.",
+  "Whoever comes on every working day keeps the month's free day in the leave balance.",
+  "Opening balances come from last month's closing by themselves and can't be typed after December 2026. To correct one, correct the month it comes from.",
+  "Continuous leave over a weekly off (e.g. Saturday, Sunday, Monday): the weekly off is cut too, whether the leave is approved or not. The free day and the leave balance do not cover it.",
   "Hold: days put on hold are not cut this month. They are cut in the next month's salary, at that month's one-day rate.",
   "Small late circles: 1 waived a month, then 5 = 1 day's salary; what is left is carried to the next month (5 → 4 carried, 6 → 1 day).",
   "Big late circles: 1 waived a month, then 3 = 1 day's salary; what is left is carried to the next month (3 → 2 carried, 4 → 1 day).",

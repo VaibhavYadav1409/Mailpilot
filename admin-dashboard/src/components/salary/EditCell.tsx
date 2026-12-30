@@ -13,6 +13,8 @@ export function EditCell({
   edited,
   text,
   negative,
+  whole,
+  max,
   date,
   list,
   label,
@@ -27,6 +29,10 @@ export function EditCell({
   text?: boolean;
   /** Numbers below zero are allowed. */
   negative?: boolean;
+  /** No halves (circles). */
+  whole?: boolean;
+  /** The most that makes sense here. */
+  max?: number;
   /** A day, as YYYY-MM-DD. */
   date?: boolean;
   /** Suggestions while typing. */
@@ -49,7 +55,7 @@ export function EditCell({
     const t = v.trim();
     if (t === shown) return;
     const n = text || date ? t || null : t === '' ? null : Number(t.replace(/[₹,\s]/g, '').replace('−', '-'));
-    if (typeof n === 'number' && (!Number.isFinite(n) || (n < 0 && !negative))) return setState('bad');
+    if (typeof n === 'number' && (!Number.isFinite(n) || (n < 0 && !negative) || (whole && !Number.isInteger(n)) || (max !== undefined && n > max))) return setState('bad');
     setState('saving');
     try {
       await onSave(n);
@@ -68,7 +74,7 @@ export function EditCell({
       type={date ? 'date' : 'text'}
       value={v}
       aria-label={label}
-      title={edited && auto !== undefined ? `Typed by you. Automatic: ${auto}. Clear the box to go back.` : label}
+      title={state === 'bad' && !text && !date ? `Not saved. Type a ${whole ? 'whole ' : ''}number${negative ? '' : ', 0 or more'}${max !== undefined ? `, not above ${max}` : ''}.` : edited && auto !== undefined ? `Typed by you. Automatic: ${auto}. Clear the box to go back.` : label}
       inputMode={text || date || negative ? undefined : 'decimal'}
       placeholder={placeholder}
       onChange={(e) => setV(e.target.value)}

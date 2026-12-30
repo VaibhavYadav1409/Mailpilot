@@ -205,7 +205,7 @@ export function weeklyOffsInLeave(days: { date: string; off: string | null; cell
 /**
  * Leave days for each code: approved leave and absent = 1, half day = ½ (as on
  * the company's salary sheet). Late, WFH, Saturday off = 0. The company's 1
- * leave a month is taken off afterwards, on the Payroll page.
+ * free day for approved leave is taken off afterwards, on the Payroll page.
  */
 export const ATT_CUT: Partial<Record<AttCode, number>> = { A: 1, EL: 1, OL: 1, PH: 0.5 };
 
@@ -220,7 +220,7 @@ export interface AttSummary {
   plannedLeave: number;
   /** Leave without an advance application (salary cut). */
   unplannedLeave: number;
-  /** Absent + approved leave + ½ for a half day (before the 1 leave a month). */
+  /** Absent + approved leave + ½ for a half day (before the concession). */
   cutDays: number;
   saturdayOff: number;
   toCheck: number;
@@ -438,7 +438,7 @@ export async function getAttendanceMonth(
       "Absent (A): absent, or on leave on the day's report without an advance application, whatever the reason.",
       "Half day = ½ day. Late, work from home and on duty count as present.",
       "Leave on both sides of a weekly off (e.g. Saturday and Monday): the weekly off is cut too, approved or not.",
-      "Everyone gets 1 leave a month from the company; it covers 1 day of approved leave or absence on the Payroll page. Every other day is cut, also approved leave.",
+      "The company gives 1 day a month free, only for approved leave. Every other approved day and every absent day is cut (Payroll page).",
       "Click a day to set it yourself: present, approved leave or absent. Your choice beats the report.",
       'A working day with no report uploaded shows "NR" and is not counted. A yellow "?" needs a check and is not cut.',
     ],
@@ -482,7 +482,7 @@ export function attendanceBook(
     "WFH",
     "Absent",
     "Approved leave",
-    "Days before free leave",
+    "Leave + absent days",
     "Attendance %",
     "No report",
   ];
@@ -545,7 +545,7 @@ export function attendanceBook(
             { v: c.label },
           ]),
           [],
-          ["Absent (also leave without an advance application) and approved leave = 1 day; half day = ½. The 1 free leave a month and weekly offs are on the Payroll tab."],
+          ["Absent (also leave without an advance application) and approved leave = 1 day; half day = ½. The 1 day concession (approved leave only) and weekly offs are on the Payroll tab."],
         ],
         colWidths: [24, ...a.days.map(() => 7), 9, 7, 9, 7, 8, 15, 15, 13, 10],
         freeze: { row: 3, col: 1 },

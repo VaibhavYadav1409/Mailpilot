@@ -32,7 +32,7 @@ export function PersonPanel({ r, d, save, onHide }: { r: SalaryRow; d: SalaryDat
         <section className="space-y-2">
           <h4 className="font-semibold">Coming early (approved)</h4>
           <Line label="Early-coming days brought forward">
-            <EditCell value={r.typed.cfEarly} auto={c.early.cf} edited={r.typed.cfEarly !== null} label={`Early-coming days brought forward for ${r.name}`} onSave={(v) => save(r, { cfEarly: num(v) })} className="w-16" />
+            {d.firstMonth ? <EditCell value={r.typed.cfEarly} auto={c.early.cf} edited={r.typed.cfEarly !== null} label={`Early-coming days brought forward for ${r.name}`} onSave={(v) => save(r, { cfEarly: num(v) })} className="w-16" /> : <b>{c.early.cf}</b>}
           </Line>
           <Line label={`Early-coming days in ${d.circleMonth}`}>
             <EditCell value={r.typed.earlyComing} label={`Early-coming days of ${r.name}`} onSave={(v) => save(r, { earlyComing: num(v) })} className="w-16" />
@@ -47,6 +47,20 @@ export function PersonPanel({ r, d, save, onHide }: { r: SalaryRow; d: SalaryDat
         </section>
 
         <Advances r={r} d={d} onDone={done} />
+
+        <section className="space-y-2">
+          <h4 className="font-semibold">Corrections (only if needed)</h4>
+          <Line label="Hold: days to cut next month instead">
+            <EditCell value={r.holdDays} max={31} label={`Days on hold for ${r.name}`} onSave={(v) => save(r, { holdDays: num(v) })} className="w-16" />
+          </Line>
+          <Line label="Other days to cut">
+            <EditCell value={r.otherDays} max={31} label={`Other days to cut for ${r.name}`} onSave={(v) => save(r, { otherDays: num(v) })} className="w-16" />
+          </Line>
+          <Line label="Unpaid leave: your own number">
+            <EditCell value={r.daysCut} max={31} edited={r.daysCut !== null} label={`Unpaid leave of ${r.name}`} onSave={(v) => save(r, { daysCut: num(v) })} className="w-16" />
+          </Line>
+          <p className="text-xs text-gray-500">Wrong attendance? Click the day above and mark it. The leave columns follow by themselves.</p>
+        </section>
 
         <section className="space-y-2">
           <h4 className="font-semibold">Details</h4>
@@ -85,7 +99,7 @@ function Working({ r, d }: { r: SalaryRow; d: SalaryData }) {
   const x = r.result;
   const n = (v: number, one: string) => `${v} ${one}${Math.abs(v) === 1 ? '' : 's'}`;
   const parts: [string, number, string][] = [
-    ['Leave', x.attendanceDays, `${x.approved} approved + ${x.absentDays} absent − ${x.freeLeave} concession${x.fromBalance ? ` − ${x.fromBalance} from leave balance` : ''}`],
+    ['Leave', x.attendanceDays, `${x.approved} approved + ${x.absentDays} absent − ${x.freeLeave} free day${x.fromBalance ? ` − ${x.fromBalance} from leave balance` : ''}`],
     ['Weekly off inside leave', r.weeklyOffs, r.weeklyOffDates.map(dayText).join(', ')],
     ['MIS', r.misDays, `${r.misBroughtForward} brought forward + ${n(r.redCircles, 'red circle')}, 5 = 1 day, ${r.misCarryForward} carried forward`],
     ...(['small', 'big'] as const).map((k): [string, number, string] => {
@@ -156,10 +170,25 @@ function Line({ label, children }: { label: string; children: React.ReactNode })
 function Advances({ r, d, onDone }: { r: SalaryRow; d: SalaryData; onDone: () => Promise<unknown> }) {
   const empty = { amount: '', monthly: '', startMonth: d.month, givenOn: '', department: '', approvedBy: '' };
   const [f, setF] = useState(empty);
+  const [adding, setAdding] = useState(false);
+  const [removing, setRemoving] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const running = r.advanceLedger.items.filter((i) => i.active);
+  const change = async (patch: { amount?: number | null; givenOn?: string | null }) => {
+    setError(null);
+    try {
+      await api.put('/mis/salary/advance', { month: d.month, personId: r.personId, employeeId: r.employeeId, ...patch });
+    } catch (e) {
+      setError(errText(e, 'Could not save.'));
+      throw e;
+    }
+    await onDone();
+  };
   const add = useMutation({
     mutationFn: async () => api.post('/mis/salary/advance', { personId: r.personId, employeeId: r.employeeId, ...f, amount: Number(f.amount), monthly: Number(f.monthly) }),
     onSuccess: async () => {
       setF(empty);
+      setAdding(false);
       await onDone();
     },
   });
@@ -182,11 +211,32 @@ function Advances({ r, d, onDone }: { r: SalaryRow; d: SalaryData; onDone: () =>
             {i.department && ` · ${i.department}`}
             {i.approvedBy && ` · approved by ${i.approvedBy}`}
           </span>
-          <button onClick={() => remove.mutate(i.id)} disabled={remove.isPending} aria-label={`Remove this advance of ${r.name}`} className="text-gray-400 hover:text-red-600">
-            <Trash2 className="w-3.5 h-3.5" />
-          </button>
+          {removing === i.id ? (
+            <>
+              <button onClick={() => remove.mutate(i.id)} disabled={remove.isPending} className="text-xs font-medium text-red-600 underline">
+                Yes, remove it
+              </button>
+              <button onClick={() => setRemoving(null)} className="text-xs text-gray-500 underline">
+                Keep
+              </button>
+            </>
+          ) : (
+            <button onClick={() => setRemoving(i.id)} aria-label={`Remove this advance of ${r.name}`} className="text-gray-400 hover:text-red-600">
+              <Trash2 className="w-3.5 h-3.5" />
+            </button>
+          )}
         </p>
       ))}
+      {running.length === 1 && (
+        <div className="flex flex-wrap gap-x-6 gap-y-2">
+          <Line label="Original advance">
+            <EditCell value={running[0].amount} label={`Original advance of ${r.name}`} onSave={(v) => change({ amount: num(v) })} className="w-24" />
+          </Line>
+          <Line label="Advance date">
+            <EditCell date value={running[0].givenOn} label={`Advance date of ${r.name}`} onSave={(v) => change({ givenOn: v as string | null })} className="w-36" />
+          </Line>
+        </div>
+      )}
       {r.advanceLedger.history.length > 0 && (
         <table className="text-sm">
           <thead>
@@ -211,24 +261,30 @@ function Advances({ r, d, onDone }: { r: SalaryRow; d: SalaryData; onDone: () =>
         </table>
       )}
       {r.advanceLedger.finish && <p className="text-xs text-gray-500">At this deduction it is fully paid back in the {monthYear(r.advanceLedger.finish)} salary.</p>}
-      <form
-        onSubmit={(e) => {
-          e.preventDefault();
-          add.mutate();
-        }}
-        className="flex flex-wrap items-end gap-2 max-w-md"
-      >
-        {field('amount', 'Advance ₹', 'number', 'w-24')}
-        {field('monthly', 'Cut a month ₹', 'number', 'w-24')}
-        {field('givenOn', 'Advance date', 'date', 'w-36')}
-        {field('startMonth', 'Cut from', 'month', 'w-36')}
-        {field('department', 'Department')}
-        {field('approvedBy', 'Approved by')}
-        <button disabled={add.isPending || !f.amount || !f.monthly} className="btn-secondary text-xs">
-          Add advance
+      {running.length > 0 && !adding ? (
+        <button onClick={() => setAdding(true)} className="text-xs text-gray-500 underline">
+          Add another advance
         </button>
-      </form>
-      {(add.isError || remove.isError) && <p className="text-xs text-red-600">{errText(add.error ?? remove.error, 'Could not save.')}</p>}
+      ) : (
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            add.mutate();
+          }}
+          className="flex flex-wrap items-end gap-2 max-w-md"
+        >
+          {field('amount', 'Advance ₹', 'number', 'w-24')}
+          {field('monthly', 'Cut a month ₹', 'number', 'w-24')}
+          {field('givenOn', 'Advance date', 'date', 'w-36')}
+          {field('startMonth', 'Cut from', 'month', 'w-36')}
+          {field('department', 'Department')}
+          {field('approvedBy', 'Approved by')}
+          <button disabled={add.isPending || !f.amount || !f.monthly} className="btn-secondary text-xs">
+            Add advance
+          </button>
+        </form>
+      )}
+      {(error || add.isError || remove.isError) && <p className="text-xs text-red-600">{error ?? errText(add.error ?? remove.error, 'Could not save.')}</p>}
     </section>
   );
 }

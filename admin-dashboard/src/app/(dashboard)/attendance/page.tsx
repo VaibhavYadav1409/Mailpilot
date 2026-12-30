@@ -127,7 +127,7 @@ export default function AttendancePage() {
             {[
               ['Staff', d.totals.people, ''],
               [d.totals.presentToday === null ? "Today's report" : 'Present today', d.totals.presentToday === null ? 'Not uploaded' : `${d.totals.presentToday} / ${d.totals.people}`, d.totals.presentToday === null ? 'text-amber-600 text-base' : 'text-emerald-600'],
-              ['Leave + absent days (before the 1 free leave)', d.totals.cutDays, 'text-red-600'],
+              ['Leave + absent days', d.totals.cutDays, 'text-red-600'],
               ['Reports uploaded', `${d.totals.reportsUploaded} / ${d.totals.workingDaysSoFar} working days`, 'text-base'],
             ].map(([l, v, c]) => (
               <div key={l as string} className="glass-card p-4">
@@ -238,7 +238,7 @@ export default function AttendancePage() {
                     [
                       ['PRESENT', 'Present', 'No salary cut', 'bg-emerald-500'],
                       ['PLANNED', 'Approved leave', '1 a month free, rest cut', 'bg-blue-500'],
-                      ['ABSENT', 'Absent', '1 a month free, rest cut', 'bg-red-600'],
+                      ['ABSENT', 'Absent', '1 day salary cut', 'bg-red-600'],
                     ] as const
                   ).map(([k, label, hint, dot]) => (
                     <button key={k} onClick={() => setDay.mutate(k)} disabled={setDay.isPending} className="btn-secondary text-sm flex items-center gap-2 justify-start">

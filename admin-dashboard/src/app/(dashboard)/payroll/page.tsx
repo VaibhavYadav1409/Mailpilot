@@ -14,15 +14,14 @@ import { cn } from '@/utils/cn';
 
 const GROUPS: [string, number, string][] = [
   ['', 2, ''],
-  ['ADVANCE', 5, 'bg-violet-50 text-violet-800 dark:bg-violet-950/40 dark:text-violet-300'],
+  ['ADVANCE', 3, 'bg-violet-50 text-violet-800 dark:bg-violet-950/40 dark:text-violet-300'],
   ['SALARY', 2, 'bg-gray-100 text-gray-700 dark:bg-gray-800 dark:text-gray-300'],
-  ['DAYS', 5, 'bg-emerald-50 text-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-300'],
+  ['DAYS', 3, 'bg-emerald-50 text-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-300'],
   ['MIS', 5, 'bg-blue-50 text-blue-800 dark:bg-blue-950/40 dark:text-blue-300'],
   ['SMALL LATE CIRCLES', 4, 'bg-amber-50 text-amber-800 dark:bg-amber-950/40 dark:text-amber-300'],
   ['BIG LATE CIRCLES', 4, 'bg-orange-50 text-orange-800 dark:bg-orange-950/40 dark:text-orange-300'],
-  ['LEAVE', 3, 'bg-rose-50 text-rose-800 dark:bg-rose-950/40 dark:text-rose-300'],
-  ['LEAVE BALANCE & HOLD', 7, 'bg-teal-50 text-teal-800 dark:bg-teal-950/40 dark:text-teal-300'],
-  ['OTHER', 2, 'bg-gray-100 text-gray-700 dark:bg-gray-800 dark:text-gray-300'],
+  ['LEAVE', 6, 'bg-teal-50 text-teal-800 dark:bg-teal-950/40 dark:text-teal-300'],
+  ['', 1, 'bg-gray-100 dark:bg-gray-800'],
   ['LINKS', 2, 'bg-sky-50 text-sky-800 dark:bg-sky-950/40 dark:text-sky-300'],
   ['ACTUAL SALARY', 3, 'bg-emerald-100 text-emerald-900 dark:bg-emerald-900/50 dark:text-emerald-200'],
 ];
@@ -59,7 +58,7 @@ export default function PayrollPage() {
     await refresh();
   };
   const save = (r: SalaryRow, patch: EntryPatch) => put(r, '/mis/salary/entry', { patch });
-  const saveAdvance = (r: SalaryRow, patch: { amount?: number | null; pending?: number | null; givenOn?: string | null }) => put(r, '/mis/salary/advance', patch);
+  const saveAdvance = (r: SalaryRow, start: number | null) => put(r, '/mis/salary/advance', { start });
   const saveLinks = async (links: { misLink?: string | null; queryLink?: string | null }) => {
     setSaveError(null);
     try {
@@ -96,7 +95,6 @@ export default function PayrollPage() {
 
   const toCheck = d?.rows.filter((r) => r.toCheck > 0) ?? [];
   const others = d?.rows.filter((r) => (r.otherDays ?? 0) > 0) ?? [];
-  const total = (f: (r: SalaryRow) => number) => d?.rows.reduce((n, r) => n + f(r), 0) ?? 0;
   const names = (f: (r: SalaryRow) => boolean) => d?.rows.filter(f).map((r) => r.name).join(', ');
   const noDeduction = names((r) => r.advanceLedger.open > 0 && !r.advanceLedger.deduct);
   const bigHold = names((r) => (r.holdDays ?? 0) > r.result.allDays);
@@ -108,7 +106,7 @@ export default function PayrollPage() {
       <PageHeader
         eyebrow="Payroll"
         title="Payroll"
-        subtitle="Attendance, MIS, late circles, advances and the actual salary, one line per person. Any box can be changed; it saves by itself."
+        subtitle="Attendance, MIS, late circles, advances and the actual salary, one line per person. Boxes can be typed and save by themselves; everything else is worked out."
         actions={
           <div className="flex flex-wrap items-center gap-2">
             <input type="month" value={month} aria-label="Month" onChange={(e) => e.target.value && setMonth(e.target.value)} className="px-3 py-2 border border-gray-200 dark:border-gray-800 rounded-lg bg-transparent text-sm" />
@@ -177,8 +175,8 @@ export default function PayrollPage() {
               </Warn>
             )}
             {bigHold && <Warn>Hold is more than the days to cut this month: {bigHold}. All the days typed will be cut next month, so please check the number.</Warn>}
-            {noDeduction && <Warn>Advance with no deduction this month: {noDeduction}. Type &quot;Deduct each month&quot;.</Warn>}
-            {noAmount && <Warn>Deduction typed but no advance amount: {noAmount}. It is cut this month only. Type &quot;Original advance&quot; to carry it on.</Warn>}
+            {noDeduction && <Warn>Advance with no deduction this month: {noDeduction}. Type it in &quot;Deducted&quot;.</Warn>}
+            {noAmount && <Warn>Deduction typed but no advance amount: {noAmount}. It is cut this month only. Type the advance in &quot;Start of month&quot; to carry it on.</Warn>}
             {d.totals.withoutSalary > 0 && <Warn>No salary typed: {d.rows.filter((r) => r.salary === null && !r.contract).map((r) => r.name).join(', ')}.</Warn>}
             {d.unmatched.length > 0 && <Warn>Names on the reports that match nobody: {d.unmatched.join(', ')}. Open the right person and add it under &quot;Other names on the report&quot;.</Warn>}
             {d.missingReports.length > 0 && <Warn>No Intimation Report for {d.missingReports.map(dayText).join(', ')} — nothing is cut for those days.</Warn>}
@@ -200,18 +198,14 @@ export default function PayrollPage() {
                     [
                       ['Sl. No', 'text-center pl-4 sticky left-0 z-20 w-14 min-w-[3.5rem] bg-white dark:bg-gray-950'],
                       ['Name', 'text-left sticky left-14 z-20 bg-white dark:bg-gray-950'],
-                      ['Original advance', cn('text-right', EDGE)],
-                      ['Advance date', 'text-left'],
-                      ['Advance pending', 'text-right'],
-                      ['Deduct each month', 'text-right'],
-                      ['Balance', 'text-right'],
+                      ['Start of month', cn('text-right', EDGE)],
+                      ['Deducted', 'text-right'],
+                      ['Closing of month', 'text-right'],
                       ['NPS', cn('text-right', EDGE)],
                       ['Monthly salary', 'text-right'],
                       ['Total working days', cn('text-center', EDGE)],
                       ['Payable days', 'text-center'],
-                      ['Unpaid leave (total days cut)', 'text-right text-red-700 dark:text-red-400'],
-                      ['Approved leave', 'text-right'],
-                      ['Absent', 'text-center'],
+                      ['Unpaid leave (total days cut)', 'text-center text-red-700 dark:text-red-400'],
                       ['Approved', cn('text-center', EDGE)],
                       ['Not approved (red)', 'text-center'],
                       ['Brought fwd', 'text-right'],
@@ -225,18 +219,13 @@ export default function PayrollPage() {
                       [d.circleMonth, 'text-right'],
                       ['Cut', 'text-center'],
                       ['Carry fwd', 'text-center'],
-                      ['Concession (free leave)', cn('text-right', EDGE)],
-                      ['Cut', 'text-center'],
-                      ['Weekly off cut', 'text-center'],
-                      ['Opening', cn('text-right', EDGE)],
-                      ['Available this month', 'text-center'],
-                      ['Used', 'text-right'],
-                      ['Earned', 'text-center'],
+                      ['Opening balance', cn('text-center', EDGE)],
+                      ['Available', 'text-center'],
+                      ['Leave availed', 'text-center'],
+                      ['Absent', 'text-center'],
                       ['Closing balance', 'text-center'],
-                      ['Hold from last month', 'text-center'],
-                      ['Hold (cut next month)', 'text-right'],
-                      ['Other days', cn('text-right', EDGE)],
-                      ['Note', 'text-left'],
+                      ['Deduction (days)', 'text-center text-red-700 dark:text-red-400'],
+                      ['Note', cn('text-left', EDGE)],
                       ['MIS sheet', cn('text-center', EDGE)],
                       ['Query form', 'text-center'],
                       [`One day's salary (÷ ${d.dayDivisor})`, cn('text-right', EDGE)],
@@ -275,20 +264,19 @@ export default function PayrollPage() {
                             {isOpen ? <ChevronDown className="w-3.5 h-3.5 shrink-0" /> : <ChevronRight className="w-3.5 h-3.5 shrink-0" />} {r.name}
                           </button>
                         </td>
-                        <td className={cn('px-2 text-right', EDGE)}>
-                          <EditCell value={r.advanceLedger.amount || null} label={`Original advance of ${r.name}`} onSave={(v) => saveAdvance(r, { amount: num(v) })} className="w-20" />
-                        </td>
-                        <td className="px-2">
-                          {running.length === 1 && <EditCell date value={running[0].givenOn} label={`Advance date of ${r.name}`} onSave={(v) => saveAdvance(r, { givenOn: v as string | null })} className="w-[8.5rem]" />}
-                          {running.length > 1 && <span className="text-xs text-gray-500">{running.length} advances</span>}
-                        </td>
-                        <td className="px-2 text-right">
-                          {running.length > 0 && <EditCell value={r.advanceLedger.open} label={`Advance pending of ${r.name}`} onSave={(v) => saveAdvance(r, { pending: num(v) })} className="w-20" />}
+                        <td className={cn('px-2 text-right tabular-nums', EDGE)}>
+                          {running.length === 0 || (running.length === 1 && running[0].startMonth === d.month) ? (
+                            <EditCell value={r.advanceLedger.open || null} label={`Advance at the start of the month of ${r.name}`} onSave={(v) => saveAdvance(r, num(v))} className="w-20" />
+                          ) : (
+                            <span title="Last month's closing">{rs(r.advanceLedger.open)}</span>
+                          )}
                         </td>
                         <td className="px-2 text-right">
-                          <EditCell value={r.typed.advance} auto={r.advanceLedger.planned || undefined} label={`Advance to deduct each month from ${r.name}`} onSave={(v) => save(r, { advance: num(v) })} className={cn('w-20', r.advanceLedger.open > 0 && !r.advanceLedger.deduct && 'border-amber-400')} />
+                          {(running.length > 0 || r.typed.advance !== null) && (
+                            <EditCell value={r.typed.advance} auto={r.advanceLedger.planned || undefined} max={running.length ? r.advanceLedger.open : undefined} label={`Advance deducted from ${r.name}`} onSave={(v) => save(r, { advance: num(v) })} className={cn('w-20', r.advanceLedger.open > 0 && !r.advanceLedger.deduct && 'border-amber-400')} />
+                          )}
                         </td>
-                        <td className="px-2 text-right tabular-nums">{running.length ? rs(r.advanceLedger.left) : ''}</td>
+                        <td className="px-2 text-right tabular-nums font-medium">{running.length ? rs(r.advanceLedger.left) : ''}</td>
                         <td className={cn('px-2 text-right', EDGE)}>
                           <EditCell value={r.nps || null} label={`NPS of ${r.name}`} onSave={(v) => save(r, { nps: num(v) ?? 0 })} className="w-16" />
                         </td>
@@ -299,14 +287,11 @@ export default function PayrollPage() {
                         <td className="px-2 text-center font-medium" title={r.attendancePct !== null ? `Attendance ${r.attendancePct}% · late ${r.late} · work from home ${r.wfh} · half day ${r.halfDays}` : undefined}>
                           {r.payableDays ?? '—'}
                         </td>
-                        <td className="px-2 text-right">
-                          <EditCell value={r.daysCut} auto={x.autoDays} edited={r.daysCut !== null} label={`Unpaid leave of ${r.name}`} onSave={(v) => save(r, { daysCut: num(v) })} className={cn('w-14', x.daysCut > 0 && 'text-red-600 font-bold')} />
-                        </td>
-                        <td className="px-2 text-right">
-                          <EditCell value={r.paidLeave} auto={r.paidAuto} edited={r.paidLeave !== null} label={`Approved leave days of ${r.name}`} onSave={(v) => save(r, { paidLeave: num(v) })} className="w-12" />
-                        </td>
-                        <td className="px-2 text-center" title={[r.absent > 0 && `${r.absent} absent`, r.unpaidLeave > 0 && `${r.unpaidLeave} leave without an advance application`, r.halfDays > 0 && `${r.halfDays} half day`].filter(Boolean).join(' · ') || undefined}>
-                          {x.absentDays || ''}
+                        <td
+                          className={cn('px-2 text-center', x.daysCut > 0 && 'font-bold text-red-600', r.daysCut !== null && 'bg-blue-50 dark:bg-blue-950/40')}
+                          title={r.daysCut !== null ? `Typed by you. Automatic: ${x.autoDays}. Open the person to change it.` : 'Automatic. Open the person to see how it is made.'}
+                        >
+                          {x.daysCut}
                         </td>
 
                         <td className={cn('px-2 text-center', EDGE)} title={r.misNotChecked ? `${r.misNotChecked} not checked yet` : undefined}>
@@ -315,7 +300,7 @@ export default function PayrollPage() {
                         <td className="px-2 text-center">{r.offMis ? '' : r.redCircles || ''}</td>
                         <td className="px-2 text-right">
                           {r.hasMis && !r.offMis && (
-                            <EditCell value={r.typed.cfMis} auto={r.misBroughtForward} label={`MIS red circles brought forward for ${r.name}`} onSave={(v) => save(r, { cfMis: num(v) })} className="w-12" />
+                            <Opening first={d.firstMonth} now={r.misBroughtForward} value={r.typed.cfMis} label={`MIS red circles brought forward for ${r.name}`} onSave={(v) => save(r, { cfMis: num(v) })} className="w-12" />
                           )}
                         </td>
                         <td className="px-2 text-center">{cut(r.misDays)}</td>
@@ -327,10 +312,10 @@ export default function PayrollPage() {
                           return (
                             <Fragment key={s}>
                               <td className={cn('px-2 text-right', EDGE)}>
-                                <EditCell value={r.typed[cfField]} auto={c.cf} edited={false} label={`${s} circles brought forward for ${r.name}`} onSave={(v) => save(r, { [cfField]: num(v) })} className="w-12" />
+                                <Opening first={d.firstMonth} now={c.cf} value={r.typed[cfField]} label={`${s} circles brought forward for ${r.name}`} onSave={(v) => save(r, { [cfField]: num(v) })} className="w-12" />
                               </td>
                               <td className="px-2 text-right">
-                                <EditCell value={r.typed[curField]} label={`${s} circles of ${r.name}`} onSave={(v) => save(r, { [curField]: num(v) })} className="w-12" />
+                                <EditCell whole max={99} value={r.typed[curField]} label={`${s} circles of ${r.name}`} onSave={(v) => save(r, { [curField]: num(v) })} className="w-12" />
                               </td>
                               <td className="px-2 text-center">{cut(c.days)}</td>
                               <td className="px-2 text-center" title={`${c.cf} + ${c.current}${c.adjusted ? ` − ${c.adjusted} early` : ''} − ${c.waived} waived`}>
@@ -340,33 +325,20 @@ export default function PayrollPage() {
                           );
                         })}
 
-                        <td className={cn('px-2 text-right', EDGE)}>
-                          <EditCell value={r.freeLeave} auto={x.freeLeave} edited={r.freeLeave !== null} label={`Free leave of ${r.name}`} onSave={(v) => save(r, { freeLeave: num(v) })} className="w-12" />
-                        </td>
-                        <td className="px-2 text-center">{cut(x.attendanceDays)}</td>
-                        <td className="px-2 text-center" title={r.weeklyOffDates.map(dayText).join(', ')}>
-                          {cut(r.weeklyOffs)}
-                        </td>
-                        <td className={cn('px-2 text-right', EDGE)}>
-                          <EditCell negative value={r.typed.cfLeave} auto={r.leave?.open} label={`Opening leave balance of ${r.name}`} onSave={(v) => save(r, { cfLeave: num(v) })} className="w-12" />
+                        <td className={cn('px-2 text-center', EDGE)}>
+                          <Opening negative first={d.firstMonth} now={r.leave?.open ?? 0} value={r.typed.cfLeave} label={`Opening leave balance of ${r.name}`} onSave={(v) => save(r, { cfLeave: num(v) })} className="w-14" />
                         </td>
                         <td className="px-2 text-center">{r.leave?.available ?? ''}</td>
-                        <td className="px-2 text-right">
-                          <EditCell value={r.typed.fromBalance} auto={r.leave?.auto} edited={r.typed.fromBalance !== null} label={`Leave balance used by ${r.name}`} onSave={(v) => save(r, { fromBalance: num(v) })} className="w-12" />
-                        </td>
-                        <td className="px-2 text-center" title={r.leave?.earned ? `Came on every working day${d.isRunning ? ' so far' : ''}` : undefined}>
-                          {r.leave?.earned || ''}
+                        <td className="px-2 text-center">{x.approved || ''}</td>
+                        <td className="px-2 text-center" title={[r.absent > 0 && `${r.absent} absent`, r.unpaidLeave > 0 && `${r.unpaidLeave} leave without an advance application`, r.halfDays > 0 && `${r.halfDays} half day`].filter(Boolean).join(' · ') || undefined}>
+                          {x.absentDays || ''}
                         </td>
                         <td className="px-2 text-center font-semibold">{r.leave?.close ?? ''}</td>
-                        <td className="px-2 text-center">{cut(r.heldBefore)}</td>
-                        <td className="px-2 text-right">
-                          <EditCell value={r.holdDays} label={`Days on hold for ${r.name}`} onSave={(v) => save(r, { holdDays: num(v) })} className={cn('w-12', (r.holdDays ?? 0) > x.allDays && 'border-amber-400')} />
+                        <td className="px-2 text-center" title={r.weeklyOffs ? `${x.attendanceDays} for leave + ${r.weeklyOffs} weekly off (${r.weeklyOffDates.map(dayText).join(', ')})` : undefined}>
+                          {cut(x.leaveCut)}
                         </td>
 
-                        <td className={cn('px-2 text-right', EDGE)}>
-                          <EditCell value={r.otherDays} label={`Other days to cut for ${r.name}`} onSave={(v) => save(r, { otherDays: num(v) })} className="w-12" />
-                        </td>
-                        <td className="px-2">
+                        <td className={cn('px-2', EDGE)}>
                           <EditCell text value={r.note} label={`Note for ${r.name}`} onSave={(v) => save(r, { note: v as string | null })} className="w-44" />
                         </td>
                         <td className={cn('px-2 text-center', EDGE)}>
@@ -395,20 +367,19 @@ export default function PayrollPage() {
               <tfoot>
                 <tr className="font-bold tabular-nums text-right">
                   <td colSpan={2} className="py-2.5 pl-4 pr-2 text-left sticky left-0 z-10 bg-white dark:bg-gray-950">Total</td>
-                  <td className="px-2">{rs(total((r) => r.advanceLedger.amount))}</td>
-                  <td className="px-2 text-left">
-                    {d.totals.advancePeople} {d.totals.advancePeople === 1 ? 'person' : 'people'}
-                  </td>
                   <td className="px-2">{rs(d.totals.advancePending)}</td>
                   <td className="px-2">{rs(d.totals.advance)}</td>
                   <td className="px-2">{rs(d.totals.advanceBalance)}</td>
                   <td className="px-2">{rs(d.totals.nps)}</td>
                   <td className="px-2">{rs(d.totals.salary)}</td>
                   <td colSpan={2} />
-                  <td className="px-2 text-red-600">{d.totals.daysCut}</td>
-                  <td className="px-2">{d.totals.approvedLeave}</td>
+                  <td className="px-2 text-center text-red-600">{d.totals.daysCut}</td>
+                  <td colSpan={15} />
+                  <td className="px-2 text-center">{d.totals.approvedLeave}</td>
                   <td className="px-2 text-center">{d.totals.absent}</td>
-                  <td colSpan={COLS - 16} />
+                  <td />
+                  <td className="px-2 text-center text-red-600">{d.totals.leaveCut}</td>
+                  <td colSpan={COLS - 31} />
                   <td className="px-2 text-red-600">{rs(d.totals.cutAmount)}</td>
                   <td className={cn('px-2 text-emerald-700 dark:text-emerald-400', LAST)}>{rs(d.totals.net)}</td>
                 </tr>
@@ -471,6 +442,11 @@ export default function PayrollPage() {
       )}
     </div>
   );
+}
+
+/** A figure brought in from last month: typed in the payroll's first month, plain text after it. */
+function Opening({ first, now, ...cell }: { first: boolean; now: number } & Omit<React.ComponentProps<typeof EditCell>, 'auto'>) {
+  return first ? <EditCell {...cell} auto={now} /> : <span title="Last month's closing">{now}</span>;
 }
 
 /** The month's link in each person's line. */

@@ -8,7 +8,7 @@ export interface CircleSum {
   next: number;
 }
 type NumberField =
-  | 'salary' | 'nps' | 'advance' | 'paidLeave' | 'freeLeave' | 'fromBalance' | 'holdDays' | 'otherDays' | 'daysCut'
+  | 'salary' | 'nps' | 'advance' | 'holdDays' | 'otherDays' | 'daysCut'
   | 'smallCircles' | 'bigCircles' | 'cfMis' | 'cfSmall' | 'cfBig' | 'adjSmall' | 'adjBig' | 'earlyComing' | 'cfEarly' | 'earlyLeaving' | 'cfLeave';
 export type EntryPatch = Partial<Record<NumberField, number | null>> & { note?: string | null };
 
@@ -31,9 +31,6 @@ export interface SalaryRow {
   weeklyOffs: number;
   weeklyOffDates: string[];
   misDays: number;
-  paidLeave: number | null;
-  freeLeave: number | null;
-  fromBalance: number | null;
   otherDays: number | null;
   heldBefore: number;
   holdDays: number | null;
@@ -57,12 +54,12 @@ export interface SalaryRow {
   misNotChecked: number;
   circles: { small: CircleSum; big: CircleSum; early: { cf: number; current: number; next: number } };
   /** Leave balance; null = nothing known. */
-  leave: { open: number; available: number; auto: number; used: number; earned: number; close: number } | null;
+  leave: { open: number; available: number; used: number; earned: number; close: number } | null;
   earlyLeaving: number | null;
-  typed: Record<'cfMis' | 'cfSmall' | 'cfBig' | 'smallCircles' | 'bigCircles' | 'adjSmall' | 'adjBig' | 'earlyComing' | 'cfEarly' | 'cfLeave' | 'fromBalance' | 'advance', number | null>;
+  typed: Record<'cfMis' | 'cfSmall' | 'cfBig' | 'smallCircles' | 'bigCircles' | 'adjSmall' | 'adjBig' | 'earlyComing' | 'cfEarly' | 'cfLeave' | 'advance', number | null>;
   advanceLedger: { amount: number; start: string | null; open: number; planned: number; deduct: number; left: number; finish: string | null; history: { month: string; open: number; deduct: number; left: number }[]; items: { id: string; amount: number; recovered: number; givenOn: string | null; active: boolean; monthly: number; startMonth: string; department: string | null; approvedBy: string | null; note: string | null }[] };
   note: string | null;
-  result: { leaveDays: number; approved: number; absentDays: number; freeLeave: number; fromBalance: number; attendanceDays: number; allDays: number; autoDays: number; daysCut: number; cutAmount: number | null; net: number | null };
+  result: { approved: number; absentDays: number; freeLeave: number; fromBalance: number; attendanceDays: number; leaveCut: number; allDays: number; autoDays: number; daysCut: number; cutAmount: number | null; net: number | null };
   cells: { date: string; att: string | null; note: string | null; mis: string | null }[] | null;
 }
 export interface SalaryData {
@@ -73,6 +70,8 @@ export interface SalaryData {
   links: { mis: string | null; query: string | null };
   today: string;
   isRunning: boolean;
+  /** Opening figures may be typed in this month; later they are last month's closing. */
+  firstMonth: boolean;
   dayDivisor: number;
   workingDays: number;
   /** Month whose late circles count in this salary. */
@@ -96,6 +95,7 @@ export interface SalaryData {
     daysCut: number;
     approvedLeave: number;
     absent: number;
+    leaveCut: number;
     cutAmount: number;
     nps: number;
     advance: number;

@@ -42,7 +42,7 @@ export function DayStrip({ row, today }: { row: SalaryRow; today: string }) {
       setDate(null);
     },
   });
-  if (!row.cells) return <p className="text-sm text-gray-500">No attendance for this line. Type the number of days in &quot;Unpaid leave&quot; if something should be cut.</p>;
+  if (!row.cells) return <p className="text-sm text-gray-500">No attendance for this line. Type the days in &quot;Other days to cut&quot; if something should be cut.</p>;
   const picked = row.cells.find((c) => c.date === date);
   return (
     <div className="space-y-3">

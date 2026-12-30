@@ -997,7 +997,7 @@ misRouter.put("/salary/entry", requireAuth, requireMinRole("ADMIN"), async (req,
       ...salaryKey,
       patch: z
         .object({
-          ...(Object.fromEntries(NUMBER_FIELDS.map((f) => [f, (["salary", "nps", "advance"].includes(f) ? money : f === "cfLeave" ? leaveBalance : /Circles|^cf|^adj|^early/.test(f) ? circleCount : dayCount).nullable()])) as Record<(typeof NUMBER_FIELDS)[number], z.ZodNullable<z.ZodNumber>>),
+          ...(Object.fromEntries(NUMBER_FIELDS.map((f) => [f, (["salary", "nps", "advance"].includes(f) ? money : f === "cfLeave" ? leaveBalance : /^(small|big)Circles$/.test(f) ? circleCount.int() : /Circles|^cf|^adj|^early/.test(f) ? circleCount : dayCount).nullable()])) as Record<(typeof NUMBER_FIELDS)[number], z.ZodNullable<z.ZodNumber>>),
           note: z.string().max(500).nullable(),
         })
         .partial()
@@ -1005,7 +1005,7 @@ misRouter.put("/salary/entry", requireAuth, requireMinRole("ADMIN"), async (req,
         .refine((p) => Object.keys(p).length > 0),
     })
     .safeParse(req.body);
-  if (!body.success) return res.status(400).json({ error: "Type a number (days: 0 to 31)." });
+  if (!body.success) return res.status(400).json({ error: "Type a number (days: 0 to 31; circles: whole numbers)." });
   try {
     await saveSalaryEntry(req.user!.companyId, req.user!.employeeId, body.data.month, body.data, body.data.patch);
     return res.json({ success: true });
@@ -1160,7 +1160,7 @@ misRouter.post("/salary/advance", requireAuth, requireMinRole("ADMIN"), async (r
 });
 
 misRouter.put("/salary/advance", requireAuth, requireMinRole("ADMIN"), async (req, res) => {
-  const body = z.object({ ...salaryKey, month: salaryMonth, amount: money.nullable().optional(), pending: money.nullable().optional(), givenOn: givenDate }).safeParse(req.body);
+  const body = z.object({ ...salaryKey, month: salaryMonth, start: money.nullable().optional(), amount: money.nullable().optional(), givenOn: givenDate }).safeParse(req.body);
   if (!body.success) return res.status(400).json({ error: "Check the advance amount and date." });
   const { month, personId, employeeId, ...patch } = body.data;
   try {

@@ -59,29 +59,35 @@ import { buildXlsx } from "../src/lib/xlsx";
 import { attendanceFor } from "../src/services/attendance";
 import { leaveAndPresent } from "../src/services/misLeave";
 import { advanceFor, leaveBalanceFor, circlesFor, circleSum, computeSalary, daysInMonth } from "../src/services/payrollRules";
-import { getSalaryMonth, linkSalaryRows, parseSalaryFile, salaryBook, savePayrollLinks, setAdvance } from "../src/services/salary";
+import { getSalaryMonth, linkSalaryRows, parseSalaryFile, salaryBook, savePayrollLinks, saveSalaryEntry, setAdvance } from "../src/services/salary";
 
-const base = { salary: 31000, monthDays: 31, paidAuto: 2, unpaidLeave: 1, absent: 1, halfDays: 0, weeklyOffs: 0, misDays: 1, smallDays: 0, bigDays: 0, paidLeave: null, freeLeave: null, fromBalance: null, otherDays: null, heldBefore: 0, holdDays: null, daysCut: null, nps: null, advance: 0 };
+const base = { salary: 31000, monthDays: 31, paidAuto: 2, unpaidLeave: 1, absent: 1, halfDays: 0, weeklyOffs: 0, misDays: 1, smallDays: 0, bigDays: 0, openBalance: 0, otherDays: null, heldBefore: 0, holdDays: null, daysCut: null, nps: null, advance: 0 };
 const NONE = { salary: null, nps: null, paidLeave: null, freeLeave: null, fromBalance: null, otherDays: null, daysCut: null, advance: null, note: null, smallCircles: null, bigCircles: null, cfSmall: null, cfBig: null, adjSmall: null, adjBig: null, earlyComing: null, cfEarly: null, earlyLeaving: null, cfLeave: null };
 const entry = (o: object) => ({ personId: "p1", month: "2026-12", ...NONE, ...o });
 
 describe("salary sum", () => {
   it("1 day of leave is free, every other day is cut — also approved leave; day = salary / days in the month", () => {
-    expect(computeSalary(base)).toMatchObject({ leaveDays: 4, approved: 2, absentDays: 2, freeLeave: 1, attendanceDays: 3, autoDays: 4, cutAmount: 4000, net: 27000 });
+    expect(computeSalary(base)).toMatchObject({ approved: 2, absentDays: 2, freeLeave: 1, attendanceDays: 3, autoDays: 4, cutAmount: 4000, net: 27000 });
     expect(["2026-12", "2026-11", "2027-02", "2028-02"].map(daysInMonth)).toEqual([31, 30, 28, 29]);
   });
   it("the free leave never goes below zero and doesn't cover weekly offs, MIS or circles", () => {
     expect(computeSalary({ ...base, paidAuto: 0, unpaidLeave: 0, absent: 0, misDays: 0 })).toMatchObject({ freeLeave: 0, autoDays: 0 });
-    expect(computeSalary({ ...base, paidAuto: 0, unpaidLeave: 0, absent: 0, halfDays: 1, misDays: 0 })).toMatchObject({ freeLeave: 0.5, autoDays: 0 });
+    expect(computeSalary({ ...base, paidAuto: 0, unpaidLeave: 0, absent: 0, halfDays: 1, misDays: 0 })).toMatchObject({ freeLeave: 0, autoDays: 0.5 });
     expect(computeSalary({ ...base, paidAuto: 0, unpaidLeave: 0, absent: 0, weeklyOffs: 1, smallDays: 1, bigDays: 1 }).autoDays).toBe(4);
   });
-  it("follows typed approved leave (a label only), free leave, leave balance, other days, NPS, advance", () => {
-    expect(computeSalary({ ...base, paidLeave: 0, freeLeave: 0, fromBalance: 1, otherDays: 0.5, misDays: 0, nps: 500, advance: 2000 })).toMatchObject({ attendanceDays: 3, daysCut: 3.5, cutAmount: 3500, net: 25000 });
+  it("other days, NPS and advance; the leave deduction holds the weekly offs", () => {
+    expect(computeSalary({ ...base, weeklyOffs: 1, otherDays: 0.5, misDays: 0, nps: 500, advance: 2000 })).toMatchObject({ attendanceDays: 3, leaveCut: 4, daysCut: 4.5, cutAmount: 4500, net: 24000 });
   });
   it("days on hold are not cut now but next month", () => {
     expect(computeSalary({ ...base, holdDays: 3 })).toMatchObject({ allDays: 4, autoDays: 1, cutAmount: 1000 });
     expect(computeSalary({ ...base, holdDays: 9 }).autoDays).toBe(0);
     expect(computeSalary({ ...base, paidAuto: 0, unpaidLeave: 0, absent: 0, misDays: 0, heldBefore: 3, holdDays: 1 }).autoDays).toBe(2);
+  });
+  it("the free day and the balance cover approved leave only", () => {
+    const absent = { ...base, paidAuto: 0, misDays: 0, openBalance: 9 };
+    expect(computeSalary(absent)).toMatchObject({ freeLeave: 0, fromBalance: 0, autoDays: 2 });
+    expect(computeSalary({ ...absent, paidAuto: 3 })).toMatchObject({ freeLeave: 1, fromBalance: 2, autoDays: 2 });
+    expect(computeSalary({ ...absent, paidAuto: 3, openBalance: -4 })).toMatchObject({ freeLeave: 1, fromBalance: 0, autoDays: 4 });
   });
   it("HR's own number of days wins — also 0; no salary = no amount", () => {
     expect(computeSalary({ ...base, daysCut: 0 })).toMatchObject({ autoDays: 4, daysCut: 0, net: 31000 });
@@ -136,30 +142,31 @@ describe("advance recovery", () => {
 describe("leave balance", () => {
   const came = { present: 24, paidAuto: 0, unpaidLeave: 0, absent: 0, halfDays: 0 };
   const run = (days: Record<string, object>, typed: object[], month: string) =>
-    leaveBalanceFor(typed.map((t) => ({ month: "2026-12", cfLeave: null, paidLeave: null, freeLeave: null, fromBalance: null, ...t })), (m) => (days[m] ? { ...came, ...days[m] } : null), month);
+    leaveBalanceFor(typed.map((t) => ({ month: "2026-12", cfLeave: null, ...t })), (m) => (days[m] ? { ...came, ...days[m] } : null), month);
   it("came every day in December: 2 leaves can be taken in January", () => {
     expect(run({ "2026-12": {} }, [], "2026-12")).toMatchObject({ open: 0, earned: 1, close: 1 });
-    expect(run({ "2026-12": {}, "2027-01": { absent: 2 } }, [], "2027-01")).toEqual({ open: 1, available: 2, auto: 1, used: 1, earned: 0, close: 0 });
+    expect(run({ "2026-12": {}, "2027-01": { paidAuto: 2 } }, [], "2027-01")).toEqual({ open: 1, available: 2, used: 1, earned: 0, close: 0 });
   });
   it("any leave, also half a day or approved leave, earns nothing", () => {
     for (const d of [{ absent: 1 }, { halfDays: 1 }, { paidAuto: 1 }, { unpaidLeave: 1 }, { present: 0 }]) expect(run({ "2026-12": d }, [], "2026-12")!.earned).toBe(0);
   });
-  it("December's typed balance is carried on, and used by itself only from January", () => {
-    const days = { "2026-12": { absent: 3 }, "2027-01": { absent: 3 }, "2027-02": {} };
-    expect(run(days, [{ cfLeave: 5 }], "2026-12")).toMatchObject({ auto: 0, close: 5 });
-    expect(run(days, [{ cfLeave: 5, fromBalance: 2 }], "2026-12")).toMatchObject({ used: 2, close: 3 });
-    expect(run(days, [{ cfLeave: 5 }], "2027-01")).toMatchObject({ open: 5, used: 2, close: 3 });
-    expect(run(days, [{ cfLeave: 5 }], "2027-02")).toMatchObject({ open: 3, used: 0, earned: 1, close: 4 });
-    expect(run(days, [{ cfLeave: 5 }, { month: "2027-02", cfLeave: 0 }], "2027-02")).toMatchObject({ open: 0, close: 1 });
+  it("December's typed balance is carried on; closing = available − approved leave", () => {
+    const days = { "2026-12": { paidAuto: 3 }, "2027-01": { paidAuto: 1 }, "2027-02": {} };
+    expect(run(days, [{ cfLeave: 5 }], "2026-12")).toMatchObject({ open: 5, available: 6, used: 2, close: 3 });
+    expect(run(days, [{ cfLeave: 5 }], "2027-01")).toMatchObject({ open: 3, available: 4, used: 0, close: 3 });
+    expect(run(days, [{ cfLeave: 5 }], "2027-02")).toMatchObject({ open: 3, available: 4, earned: 1, close: 4 });
   });
   it("a balance below zero gives nothing, the free leave still counts, and earned leave brings it up", () => {
-    const days = { "2027-01": { absent: 2 }, "2027-02": {} };
+    const days = { "2027-01": { paidAuto: 2 }, "2027-02": {} };
     const t = [{ month: "2027-01", cfLeave: -4 }];
-    expect(run(days, t, "2027-01")).toEqual({ open: -4, available: 1, auto: 0, used: 0, earned: 0, close: -4 });
+    expect(run(days, t, "2027-01")).toEqual({ open: -4, available: 1, used: 0, earned: 0, close: -4 });
     expect(run(days, t, "2027-02")).toMatchObject({ open: -4, earned: 1, close: -3 });
   });
+  it("someone only absent gets no free day and keeps the balance", () => {
+    expect(run({ "2027-01": { absent: 2 } }, [{ month: "2027-01", cfLeave: 5 }], "2027-01")).toEqual({ open: 5, available: 5, used: 0, earned: 0, close: 5 });
+  });
   it("never used below zero; nothing known = no balance", () => {
-    expect(run({ "2027-01": { absent: 9 } }, [{ cfLeave: 2 }], "2027-01")).toMatchObject({ used: 2, close: 0 });
+    expect(run({ "2027-01": { paidAuto: 9 } }, [{ cfLeave: 2 }], "2027-01")).toMatchObject({ used: 2, close: 0 });
     expect(run({}, [], "2027-01")).toBeNull();
     expect(run({ "2026-11": {} }, [], "2026-11")).toBeNull();
   });
@@ -176,40 +183,46 @@ describe("the month's links", () => {
   });
 });
 
-describe("the Advance amount box", () => {
-  const set = (amount: number | null, month = "2026-12") => setAdvance("c", "me", month, { personId: "p1" }, { amount });
+describe("the advance boxes", () => {
+  const set = (patch: object, month = "2026-12") => setAdvance("c", "me", month, { personId: "p1" }, patch);
+  const changed = (data: object) => expect(prisma.salaryAdvance.updateMany).toHaveBeenLastCalledWith({ where: { id: "x", companyId: "c" }, data });
   beforeEach(() => {
     vi.clearAllMocks();
     db.people = [{ id: "p1", name: "Asha Test" }];
     db.entries = [];
     db.advances = [];
   });
-  it("adds, changes and removes the advance", async () => {
-    await set(8000);
+  it("start of month: adds an advance, corrects it only in the month it began, never removes it", async () => {
+    await set({ start: 8000 });
     expect(prisma.salaryAdvance.create).toHaveBeenCalledWith({ data: { companyId: "c", personId: "p1", amount: 8000, monthly: 0, startMonth: "2026-12" } });
-    db.advances = [{ id: "x", recovered: 0, amount: 8000, monthly: 0, startMonth: "2026-12" }];
-    await set(9000, "2027-01");
-    expect(prisma.salaryAdvance.updateMany).toHaveBeenCalledWith({ where: { id: "x", companyId: "c" }, data: { amount: 9000 } });
-    await set(null);
-    expect(prisma.salaryAdvance.deleteMany).toHaveBeenCalledWith({ where: { id: "x", companyId: "c" } });
-    expect(prisma.salaryEntry.updateMany).toHaveBeenCalled();
+    db.advances = [{ id: "x", recovered: 2000, amount: 10000, monthly: 1000, startMonth: "2026-12" }];
+    await set({ start: 7000 });
+    changed({ recovered: 3000 });
+    await set({ start: 12000 });
+    changed({ amount: 12000, recovered: 0 });
+    await expect(set({ start: 7000 }, "2027-01")).rejects.toThrow("last month's closing");
+    await expect(set({ start: null })).rejects.toThrow("bin");
+    expect(prisma.salaryAdvance.deleteMany).not.toHaveBeenCalled();
   });
-  it("pending and date: what was paid back before MailPilot", async () => {
-    await expect(setAdvance("c", "me", "2026-12", { personId: "p1" }, { pending: 100 })).rejects.toThrow("original advance first");
-    db.advances = [{ id: "x", recovered: 0, amount: 10000, monthly: 2000, startMonth: "2026-12" }];
-    await setAdvance("c", "me", "2027-01", { personId: "p1" }, { pending: 6000 }); // 8000 was pending in January
-    expect(prisma.salaryAdvance.updateMany).toHaveBeenLastCalledWith({ where: { id: "x", companyId: "c" }, data: { recovered: 2000 } });
-    await expect(setAdvance("c", "me", "2026-12", { personId: "p1" }, { pending: 12000 })).rejects.toThrow("Pending");
-    await setAdvance("c", "me", "2026-12", { personId: "p1" }, { givenOn: "2026-11-05" });
-    expect(prisma.salaryAdvance.updateMany).toHaveBeenLastCalledWith({ where: { id: "x", companyId: "c" }, data: { givenOn: "2026-11-05" } });
+  it("the original amount and date don't change what is still owed", async () => {
+    await expect(set({ amount: 100 })).rejects.toThrow("Type the advance first");
+    db.advances = [{ id: "x", recovered: 0, amount: 8000, monthly: 1000, startMonth: "2026-12" }];
+    await set({ amount: 10000 });
+    changed({ amount: 10000, recovered: 2000 });
+    await expect(set({ amount: 5000 })).rejects.toThrow("still owed");
+    await set({ givenOn: "2026-11-05" });
+    changed({ givenOn: "2026-11-05" });
   });
   it("a paid-back advance is left alone; two running ones are changed inside the person", async () => {
     db.advances = [{ id: "x", amount: 1000, monthly: 1000, startMonth: "2026-10" }];
-    await set(500);
+    await set({ start: 500 });
     expect(prisma.salaryAdvance.create).toHaveBeenCalled();
     expect(prisma.salaryAdvance.updateMany).not.toHaveBeenCalled();
     db.advances = [1, 2].map((id) => ({ id, amount: 9000, monthly: 10, startMonth: "2026-12" }));
-    await expect(set(500)).rejects.toThrow("2 advances");
+    await expect(set({ start: 500 })).rejects.toThrow("2 advances");
+  });
+  it("opening figures can't be typed after December 2026", async () => {
+    await expect(saveSalaryEntry("c", "me", "2027-01", { personId: "p1" }, { cfLeave: 3 })).rejects.toThrow("last month's closing");
   });
 });
 
@@ -236,7 +249,7 @@ describe("salary month", () => {
     expect(a.cells).toEqual([{ date: "2026-12-01", att: "EL", note: "x", mis: "EL" }]);
     expect(s.hidden).toEqual([{ personId: "p2", name: "Boss Test" }]);
     expect(s.rows.map((r) => r.name)).toEqual(["Asha Test", "Outside Person"]);
-    expect(s.totals).toMatchObject({ net: 34238, salary: 40000, daysCut: 6, approvedLeave: 2, absent: 4 });
+    expect(s.totals).toMatchObject({ net: 33916, salary: 40000, daysCut: 7, approvedLeave: 2, absent: 4 });
   });
   it("payable days = present, a half day ½; working days are the whole month", async () => {
     const s = await getSalaryMonth("c", "2026-12");
@@ -253,9 +266,9 @@ describe("salary month", () => {
     db.entries = [entry({ month: "2026-12", salary: 31000, cfLeave: 1 })];
     const a = (await getSalaryMonth("c", "2027-01")).rows.find((r) => r.employeeId === "a")!;
     db.month = "2026-12";
-    // December (read from attendance): every day present → 1 + 1. January: 4 leave days − 1 free − 2 from the balance = 1.
-    expect(a.leave).toEqual({ open: 2, available: 3, auto: 2, used: 2, earned: 0, close: 0 });
-    expect(a.result).toMatchObject({ freeLeave: 1, fromBalance: 2, attendanceDays: 1 });
+    // December (read from attendance): every day present → 1 + 1. January: 2 approved − 1 free − 1 from the balance, 2 absent cut.
+    expect(a.leave).toEqual({ open: 2, available: 3, used: 1, earned: 0, close: 1 });
+    expect(a.result).toMatchObject({ freeLeave: 1, fromBalance: 1, attendanceDays: 2 });
   });
   it("numbers people inside each company, from 1 again for the next", async () => {
     db.people = [["p1", "a", "Asha Test", " Beta Ltd"], ["p2", "b", "Boss Test", "ALPHA LTD"], ["p3", null, "Outside Person", "beta ltd"], ["p4", null, "Zed", null], ["p5", null, "Con", "Alpha Ltd", true]].map(([id, employeeId, name, firm, contract]) => ({ id, employeeId, name, firm, contract, hidden: false }));
