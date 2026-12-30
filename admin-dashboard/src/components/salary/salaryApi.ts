@@ -9,7 +9,7 @@ export interface CircleSum {
 }
 type NumberField =
   | 'salary' | 'nps' | 'advance' | 'holdDays' | 'otherDays' | 'daysCut'
-  | 'smallCircles' | 'bigCircles' | 'cfMis' | 'cfSmall' | 'cfBig' | 'adjSmall' | 'adjBig' | 'earlyComing' | 'cfEarly' | 'earlyLeaving' | 'cfLeave';
+  | 'smallCircles' | 'bigCircles' | 'cfMis' | 'cfSmall' | 'cfBig' | 'adjSmall' | 'adjBig' | 'earlyComing' | 'cfEarly' | 'earlyLeaving' | 'cfLeave' | 'closeLeave' | 'leaveCut';
 export type EntryPatch = Partial<Record<NumberField, number | null>> & { note?: string | null };
 
 export interface SalaryRow {
@@ -34,6 +34,8 @@ export interface SalaryRow {
   otherDays: number | null;
   heldBefore: number;
   holdDays: number | null;
+  /** Leave deduction typed by hand. */
+  leaveCut: number | null;
   daysCut: number | null;
   nps: number | null;
   advance: number;
@@ -54,12 +56,12 @@ export interface SalaryRow {
   misNotChecked: number;
   circles: { small: CircleSum; big: CircleSum; early: { cf: number; current: number; next: number } };
   /** Leave balance; null = nothing known. */
-  leave: { open: number; available: number; used: number; earned: number; close: number } | null;
+  leave: { open: number; available: number; used: number; earned: number; close: number; autoClose: number } | null;
   earlyLeaving: number | null;
-  typed: Record<'cfMis' | 'cfSmall' | 'cfBig' | 'smallCircles' | 'bigCircles' | 'adjSmall' | 'adjBig' | 'earlyComing' | 'cfEarly' | 'cfLeave' | 'advance', number | null>;
+  typed: Record<'cfMis' | 'cfSmall' | 'cfBig' | 'smallCircles' | 'bigCircles' | 'adjSmall' | 'adjBig' | 'earlyComing' | 'cfEarly' | 'cfLeave' | 'closeLeave' | 'advance', number | null>;
   advanceLedger: { amount: number; start: string | null; open: number; planned: number; deduct: number; left: number; finish: string | null; history: { month: string; open: number; deduct: number; left: number }[]; items: { id: string; amount: number; recovered: number; givenOn: string | null; active: boolean; monthly: number; startMonth: string; department: string | null; approvedBy: string | null; note: string | null }[] };
   note: string | null;
-  result: { approved: number; absentDays: number; freeLeave: number; fromBalance: number; attendanceDays: number; leaveCut: number; allDays: number; autoDays: number; daysCut: number; cutAmount: number | null; net: number | null };
+  result: { approved: number; absentDays: number; freeLeave: number; fromBalance: number; attendanceDays: number; leaveCut: number; autoLeaveCut: number; allDays: number; autoDays: number; daysCut: number; cutAmount: number | null; net: number | null };
   cells: { date: string; att: string | null; note: string | null; mis: string | null }[] | null;
 }
 export interface SalaryData {

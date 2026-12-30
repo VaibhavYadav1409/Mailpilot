@@ -814,6 +814,8 @@ model SalaryEntry {
   cfEarly     Float?
   earlyLeaving Float?  // ED on the circle sheet (recorded only)
   cfLeave     Float?   // leave balance brought forward
+  closeLeave  Float?   // HR's own closing leave balance (null = automatic)
+  leaveCut    Float?   // HR's own leave deduction in days (null = automatic)
   holdDays    Float?   // days not cut this month but next month
   fromBalance Float?   // days covered from the leave balance (HR's decision)
   note        String?  @db.Text

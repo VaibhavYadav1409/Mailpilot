@@ -103,6 +103,7 @@ async function salaryData(companyId: string, monthParam?: string, now = new Date
       otherDays: e?.otherDays ?? null,
       heldBefore: mine.find((x) => x.month === previousMonth(month))?.holdDays ?? 0,
       holdDays: e?.holdDays ?? null,
+      leaveCut: e?.leaveCut ?? null,
       daysCut: e?.daysCut ?? null,
       nps: last("nps"),
       advance: advance.deduct,
@@ -135,7 +136,7 @@ async function salaryData(companyId: string, monthParam?: string, now = new Date
       circles,
       leave,
       earlyLeaving: e?.earlyLeaving ?? null,
-      typed: { cfMis: e?.cfMis ?? null, cfSmall: e?.cfSmall ?? null, cfBig: e?.cfBig ?? null, smallCircles: e?.smallCircles ?? null, bigCircles: e?.bigCircles ?? null, adjSmall: e?.adjSmall ?? null, adjBig: e?.adjBig ?? null, earlyComing: e?.earlyComing ?? null, cfEarly: e?.cfEarly ?? null, cfLeave: e?.cfLeave ?? null, advance: e?.advance ?? null },
+      typed: { cfMis: e?.cfMis ?? null, cfSmall: e?.cfSmall ?? null, cfBig: e?.cfBig ?? null, smallCircles: e?.smallCircles ?? null, bigCircles: e?.bigCircles ?? null, adjSmall: e?.adjSmall ?? null, adjBig: e?.adjBig ?? null, earlyComing: e?.earlyComing ?? null, cfEarly: e?.cfEarly ?? null, cfLeave: e?.cfLeave ?? null, closeLeave: e?.closeLeave ?? null, advance: e?.advance ?? null },
       advanceLedger: { ...advance, items: myAdvances.map((x) => ({ id: x.id, amount: x.amount, recovered: x.recovered, givenOn: x.givenOn, startMonth: x.startMonth, active: !!advance.start && x.startMonth >= advance.start && x.startMonth <= month, monthly: x.monthly, department: x.department, approvedBy: x.approvedBy, note: x.note })) },
       note: e?.note ?? null,
       result: computeSalary(input),
@@ -236,7 +237,7 @@ export interface PersonKey {
   personId?: string | null;
   employeeId?: string | null;
 }
-export const NUMBER_FIELDS = ["salary", "nps", "advance", "holdDays", "otherDays", "daysCut", "smallCircles", "bigCircles", "cfMis", "cfSmall", "cfBig", "adjSmall", "adjBig", "earlyComing", "cfEarly", "earlyLeaving", "cfLeave"] as const;
+export const NUMBER_FIELDS = ["salary", "nps", "advance", "holdDays", "otherDays", "daysCut", "smallCircles", "bigCircles", "cfMis", "cfSmall", "cfBig", "adjSmall", "adjBig", "earlyComing", "cfEarly", "earlyLeaving", "cfLeave", "closeLeave", "leaveCut"] as const;
 /** Figures from before the payroll started here: typed in its first month only. */
 const OPENING_FIELDS = ["cfMis", "cfSmall", "cfBig", "cfEarly", "cfLeave"] as const;
 export type EntryPatch = Partial<Record<(typeof NUMBER_FIELDS)[number], number | null>> & { note?: string | null };
@@ -692,7 +693,7 @@ export function salaryBook(s: Awaited<ReturnType<typeof getSalaryMonth>>): XlsxB
     ["Absent", 9, 2, (r) => r.result.absentDays, s.totals.absent],
     ["Closing balance", 10, 2, (r) => v(r.leave?.close ?? null)],
     ["Deduction (days)", 10, 3, (r) => r.result.leaveCut, s.totals.leaveCut],
-    ["Note", 44, 8, (r) => [r.daysCut !== null && `Unpaid leave typed by HR (automatic: ${r.result.autoDays})`, r.heldBefore > 0 && `${r.heldBefore} days held last month, cut now`, !!r.holdDays && `${r.holdDays} days on hold, cut next month`, !!r.otherDays && `${r.otherDays} other days cut`, r.note].filter(Boolean).join(" · ")],
+    ["Note", 44, 8, (r) => [r.leaveCut !== null && `Leave deduction typed by HR (automatic: ${r.result.autoLeaveCut})`, r.typed.closeLeave !== null && r.leave && `Closing balance typed by HR (automatic: ${r.leave.autoClose})`, r.daysCut !== null && `Unpaid leave typed by HR (automatic: ${r.result.autoDays})`, r.heldBefore > 0 && `${r.heldBefore} days held last month, cut now`, !!r.holdDays && `${r.holdDays} days on hold, cut next month`, !!r.otherDays && `${r.otherDays} other days cut`, r.note].filter(Boolean).join(" · ")],
     ["MIS sheet", 14, 1, () => s.links.mis ?? ""],
     ["Query form", 14, 1, () => s.links.query ?? ""],
     [`One day's salary (÷ ${s.dayDivisor})`, 11, 5, (r) => v(r.dayRate)],

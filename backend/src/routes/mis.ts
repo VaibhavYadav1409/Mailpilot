@@ -997,7 +997,7 @@ misRouter.put("/salary/entry", requireAuth, requireMinRole("ADMIN"), async (req,
       ...salaryKey,
       patch: z
         .object({
-          ...(Object.fromEntries(NUMBER_FIELDS.map((f) => [f, (["salary", "nps", "advance"].includes(f) ? money : f === "cfLeave" ? leaveBalance : /^(small|big)Circles$/.test(f) ? circleCount.int() : /Circles|^cf|^adj|^early/.test(f) ? circleCount : dayCount).nullable()])) as Record<(typeof NUMBER_FIELDS)[number], z.ZodNullable<z.ZodNumber>>),
+          ...(Object.fromEntries(NUMBER_FIELDS.map((f) => [f, (["salary", "nps", "advance"].includes(f) ? money : f === "cfLeave" || f === "closeLeave" ? leaveBalance : /^(small|big)Circles$/.test(f) ? circleCount.int() : /Circles|^cf|^adj|^early/.test(f) ? circleCount : dayCount).nullable()])) as Record<(typeof NUMBER_FIELDS)[number], z.ZodNullable<z.ZodNumber>>),
           note: z.string().max(500).nullable(),
         })
         .partial()

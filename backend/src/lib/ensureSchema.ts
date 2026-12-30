@@ -430,6 +430,7 @@ const STATEMENTS: { migration: string; sql: string }[] = [
 )` },
   { migration: "20261230190000_payroll_email", sql: `CREATE UNIQUE INDEX IF NOT EXISTS "PayrollEmail_companyId_key" ON "PayrollEmail"("companyId")` },
   { migration: "20261230200000_advance_details", sql: `ALTER TABLE "SalaryAdvance" ADD COLUMN IF NOT EXISTS "givenOn" TEXT, ADD COLUMN IF NOT EXISTS "recovered" DOUBLE PRECISION NOT NULL DEFAULT 0` },
+  { migration: "20261230210000_leave_corrections", sql: `ALTER TABLE "SalaryEntry" ADD COLUMN IF NOT EXISTS "closeLeave" DOUBLE PRECISION, ADD COLUMN IF NOT EXISTS "leaveCut" DOUBLE PRECISION` },
 ];
 
 export async function ensureSchema(): Promise<void> {

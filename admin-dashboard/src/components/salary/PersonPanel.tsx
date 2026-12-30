@@ -56,7 +56,7 @@ export function PersonPanel({ r, d, save, onHide }: { r: SalaryRow; d: SalaryDat
           <Line label="Other days to cut">
             <EditCell value={r.otherDays} max={31} label={`Other days to cut for ${r.name}`} onSave={(v) => save(r, { otherDays: num(v) })} className="w-16" />
           </Line>
-          <Line label="Unpaid leave: your own number">
+          <Line label="Total unpaid leave: your own number">
             <EditCell value={r.daysCut} max={31} edited={r.daysCut !== null} label={`Unpaid leave of ${r.name}`} onSave={(v) => save(r, { daysCut: num(v) })} className="w-16" />
           </Line>
           <p className="text-xs text-gray-500">Wrong attendance? Click the day above and mark it. The leave columns follow by themselves.</p>
@@ -99,8 +99,8 @@ function Working({ r, d }: { r: SalaryRow; d: SalaryData }) {
   const x = r.result;
   const n = (v: number, one: string) => `${v} ${one}${Math.abs(v) === 1 ? '' : 's'}`;
   const parts: [string, number, string][] = [
-    ['Leave', x.attendanceDays, `${x.approved} approved + ${x.absentDays} absent − ${x.freeLeave} free day${x.fromBalance ? ` − ${x.fromBalance} from leave balance` : ''}`],
-    ['Weekly off inside leave', r.weeklyOffs, r.weeklyOffDates.map(dayText).join(', ')],
+    ...(r.leaveCut !== null ? ([['Leave deduction', r.leaveCut, `typed by you (automatic: ${x.autoLeaveCut})`]] as [string, number, string][]) : ([['Leave', x.attendanceDays, `${x.approved} approved + ${x.absentDays} absent − ${x.freeLeave} free day${x.fromBalance ? ` − ${x.fromBalance} from leave balance` : ''}`],
+    ['Weekly off inside leave', r.weeklyOffs, r.weeklyOffDates.map(dayText).join(', ')]] as [string, number, string][])),
     ['MIS', r.misDays, `${r.misBroughtForward} brought forward + ${n(r.redCircles, 'red circle')}, 5 = 1 day, ${r.misCarryForward} carried forward`],
     ...(['small', 'big'] as const).map((k): [string, number, string] => {
       const c = r.circles[k];

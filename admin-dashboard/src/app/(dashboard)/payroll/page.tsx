@@ -333,9 +333,15 @@ export default function PayrollPage() {
                         <td className="px-2 text-center" title={[r.absent > 0 && `${r.absent} absent`, r.unpaidLeave > 0 && `${r.unpaidLeave} leave without an advance application`, r.halfDays > 0 && `${r.halfDays} half day`].filter(Boolean).join(' · ') || undefined}>
                           {x.absentDays || ''}
                         </td>
-                        <td className="px-2 text-center font-semibold">{r.leave?.close ?? ''}</td>
+                        <td className="px-2 text-center">
+                          {r.leave && <EditCell negative value={r.typed.closeLeave} auto={r.leave.autoClose} edited={r.typed.closeLeave !== null} label={`Closing leave balance of ${r.name}`} onSave={(v) => save(r, { closeLeave: num(v) })} className="w-14" />}
+                        </td>
                         <td className="px-2 text-center" title={r.weeklyOffs ? `${x.attendanceDays} for leave + ${r.weeklyOffs} weekly off (${r.weeklyOffDates.map(dayText).join(', ')})` : undefined}>
-                          {cut(x.leaveCut)}
+                          {r.daysCut === null ? (
+                            <EditCell value={r.leaveCut} auto={x.autoLeaveCut} max={31} edited={r.leaveCut !== null} label={`Leave deduction in days of ${r.name}`} onSave={(v) => save(r, { leaveCut: num(v) })} className={cn('w-14', x.leaveCut > 0 && 'font-semibold text-red-600')} />
+                          ) : (
+                            <span title="Not used: the total unpaid leave was typed inside this person. Clear that number to change the deduction here.">{cut(x.leaveCut)}</span>
+                          )}
                         </td>
 
                         <td className={cn('px-2', EDGE)}>

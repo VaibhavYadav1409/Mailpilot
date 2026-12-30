@@ -61,7 +61,7 @@ import { leaveAndPresent } from "../src/services/misLeave";
 import { advanceFor, leaveBalanceFor, circlesFor, circleSum, computeSalary, daysInMonth } from "../src/services/payrollRules";
 import { getSalaryMonth, linkSalaryRows, parseSalaryFile, salaryBook, savePayrollLinks, saveSalaryEntry, setAdvance } from "../src/services/salary";
 
-const base = { salary: 31000, monthDays: 31, paidAuto: 2, unpaidLeave: 1, absent: 1, halfDays: 0, weeklyOffs: 0, misDays: 1, smallDays: 0, bigDays: 0, openBalance: 0, otherDays: null, heldBefore: 0, holdDays: null, daysCut: null, nps: null, advance: 0 };
+const base = { salary: 31000, monthDays: 31, paidAuto: 2, unpaidLeave: 1, absent: 1, halfDays: 0, weeklyOffs: 0, misDays: 1, smallDays: 0, bigDays: 0, openBalance: 0, otherDays: null, heldBefore: 0, holdDays: null, leaveCut: null, daysCut: null, nps: null, advance: 0 };
 const NONE = { salary: null, nps: null, paidLeave: null, freeLeave: null, fromBalance: null, otherDays: null, daysCut: null, advance: null, note: null, smallCircles: null, bigCircles: null, cfSmall: null, cfBig: null, adjSmall: null, adjBig: null, earlyComing: null, cfEarly: null, earlyLeaving: null, cfLeave: null };
 const entry = (o: object) => ({ personId: "p1", month: "2026-12", ...NONE, ...o });
 
@@ -92,6 +92,10 @@ describe("salary sum", () => {
   it("HR's own number of days wins — also 0; no salary = no amount", () => {
     expect(computeSalary({ ...base, daysCut: 0 })).toMatchObject({ autoDays: 4, daysCut: 0, net: 31000 });
     expect(computeSalary({ ...base, salary: null })).toMatchObject({ cutAmount: null, net: null, daysCut: 4 });
+  });
+  it("a typed leave deduction replaces only the leave part — also 0", () => {
+    expect(computeSalary({ ...base, weeklyOffs: 1, leaveCut: 2 })).toMatchObject({ autoLeaveCut: 4, leaveCut: 2, daysCut: 3, net: 28000 });
+    expect(computeSalary({ ...base, leaveCut: 0 })).toMatchObject({ leaveCut: 0, daysCut: 1, net: 30000 });
   });
 });
 
@@ -145,7 +149,7 @@ describe("leave balance", () => {
     leaveBalanceFor(typed.map((t) => ({ month: "2026-12", cfLeave: null, ...t })), (m) => (days[m] ? { ...came, ...days[m] } : null), month);
   it("came every day in December: 2 leaves can be taken in January", () => {
     expect(run({ "2026-12": {} }, [], "2026-12")).toMatchObject({ open: 0, earned: 1, close: 1 });
-    expect(run({ "2026-12": {}, "2027-01": { paidAuto: 2 } }, [], "2027-01")).toEqual({ open: 1, available: 2, used: 1, earned: 0, close: 0 });
+    expect(run({ "2026-12": {}, "2027-01": { paidAuto: 2 } }, [], "2027-01")).toEqual({ open: 1, available: 2, used: 1, earned: 0, close: 0, autoClose: 0 });
   });
   it("any leave, also half a day or approved leave, earns nothing", () => {
     for (const d of [{ absent: 1 }, { halfDays: 1 }, { paidAuto: 1 }, { unpaidLeave: 1 }, { present: 0 }]) expect(run({ "2026-12": d }, [], "2026-12")!.earned).toBe(0);
@@ -156,14 +160,21 @@ describe("leave balance", () => {
     expect(run(days, [{ cfLeave: 5 }], "2027-01")).toMatchObject({ open: 3, available: 4, used: 0, close: 3 });
     expect(run(days, [{ cfLeave: 5 }], "2027-02")).toMatchObject({ open: 3, available: 4, earned: 1, close: 4 });
   });
+  it("a typed closing balance is next month's opening", () => {
+    const days = { "2026-12": { paidAuto: 3 }, "2027-01": { paidAuto: 2 } };
+    const t = [{ cfLeave: 5, closeLeave: 1 }];
+    expect(run(days, t, "2026-12")).toMatchObject({ open: 5, used: 2, autoClose: 3, close: 1 });
+    expect(run(days, t, "2027-01")).toMatchObject({ open: 1, used: 1, close: 0 });
+    expect(run({}, [{ closeLeave: 2 }], "2027-01")).toMatchObject({ open: 2 });
+  });
   it("a balance below zero gives nothing, the free leave still counts, and earned leave brings it up", () => {
     const days = { "2027-01": { paidAuto: 2 }, "2027-02": {} };
     const t = [{ month: "2027-01", cfLeave: -4 }];
-    expect(run(days, t, "2027-01")).toEqual({ open: -4, available: 1, used: 0, earned: 0, close: -4 });
+    expect(run(days, t, "2027-01")).toEqual({ open: -4, available: 1, used: 0, earned: 0, close: -4, autoClose: -4 });
     expect(run(days, t, "2027-02")).toMatchObject({ open: -4, earned: 1, close: -3 });
   });
   it("someone only absent gets no free day and keeps the balance", () => {
-    expect(run({ "2027-01": { absent: 2 } }, [{ month: "2027-01", cfLeave: 5 }], "2027-01")).toEqual({ open: 5, available: 5, used: 0, earned: 0, close: 5 });
+    expect(run({ "2027-01": { absent: 2 } }, [{ month: "2027-01", cfLeave: 5 }], "2027-01")).toEqual({ open: 5, available: 5, used: 0, earned: 0, close: 5, autoClose: 5 });
   });
   it("never used below zero; nothing known = no balance", () => {
     expect(run({ "2027-01": { paidAuto: 9 } }, [{ cfLeave: 2 }], "2027-01")).toMatchObject({ used: 2, close: 0 });
@@ -267,7 +278,7 @@ describe("salary month", () => {
     const a = (await getSalaryMonth("c", "2027-01")).rows.find((r) => r.employeeId === "a")!;
     db.month = "2026-12";
     // December (read from attendance): every day present → 1 + 1. January: 2 approved − 1 free − 1 from the balance, 2 absent cut.
-    expect(a.leave).toEqual({ open: 2, available: 3, used: 1, earned: 0, close: 1 });
+    expect(a.leave).toMatchObject({ open: 2, available: 3, used: 1, earned: 0, close: 1 });
     expect(a.result).toMatchObject({ freeLeave: 1, fromBalance: 1, attendanceDays: 2 });
   });
   it("numbers people inside each company, from 1 again for the next", async () => {
