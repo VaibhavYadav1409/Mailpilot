@@ -326,11 +326,12 @@ export async function addAdvance(companyId: string, actorId: string, key: Person
 /**
  * One advance box: `start` = owed at the start of the month (a new advance, or
  * a correction in the month it began), `amount` = the original advance,
- * `givenOn` = its date. An advance is removed only with removeAdvance.
+ * `givenOn` = its date. `start` emptied (or 0) in the month the advance began
+ * removes it, with its deduction; later months only through removeAdvance.
  */
 export async function setAdvance(companyId: string, actorId: string, month: string, key: PersonKey, patch: { start?: number | null; amount?: number | null; givenOn?: string | null }) {
   if (!MONTH.test(month)) throw new SalaryError(400, "Invalid month — use YYYY-MM.");
-  if (patch.start === null || patch.start === 0 || patch.amount === null || patch.amount === 0) throw new SalaryError(400, "To remove an advance, open the person and use the bin.");
+  if (patch.amount === null || patch.amount === 0) throw new SalaryError(400, "To remove an advance, open the person and use the bin.");
   const p = await findOrAddPerson(companyId, key);
   const [items, typed] = await Promise.all([
     prisma.salaryAdvance.findMany({ where: { companyId, personId: p.id } }),
@@ -341,6 +342,16 @@ export async function setAdvance(companyId: string, actorId: string, month: stri
   if (active.length > 1) throw new SalaryError(409, `${p.name} has ${active.length} advances. Open the person to change them.`);
   const one = active[0];
   const change = (data: { amount?: number; recovered?: number; givenOn?: string | null }) => prisma.salaryAdvance.updateMany({ where: { id: one.id, companyId }, data });
+  if (patch.start === null || patch.start === 0) {
+    if (!one) return;
+    if (one.startMonth !== month) throw new SalaryError(400, "This is last month's closing figure. To remove the advance, open the person and use the bin.");
+    await prisma.salaryAdvance.deleteMany({ where: { id: one.id, companyId } });
+    // Its deduction must not stay behind and be cut without an advance.
+    await prisma.salaryEntry.updateMany({ where: { companyId, personId: p.id, month: { gte: month } }, data: { advance: null, updatedById: actorId } });
+    // Kept in the log, so a box emptied by mistake can be typed again.
+    await prisma.auditLog.create({ data: { companyId, employeeId: actorId, action: "SALARY_ADVANCE_REMOVED", metadata: { personId: p.id, name: p.name, month, amount: one.amount, recovered: one.recovered, givenOn: one.givenOn } } });
+    return;
+  }
   if (patch.start !== undefined) {
     if (!one) await prisma.salaryAdvance.create({ data: { companyId, personId: p.id, amount: patch.start, monthly: 0, startMonth: month } });
     else if (one.startMonth !== month) throw new SalaryError(400, "This is last month's closing figure. To correct it, correct the month the advance began.");

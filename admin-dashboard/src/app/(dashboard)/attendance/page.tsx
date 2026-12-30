@@ -238,7 +238,7 @@ export default function AttendancePage() {
                     [
                       ['PRESENT', 'Present', 'No salary cut', 'bg-emerald-500'],
                       ['PLANNED', 'Approved leave', '1 a month free, rest cut', 'bg-blue-500'],
-                      ['ABSENT', 'Absent', '1 day salary cut', 'bg-red-600'],
+                      ['ABSENT', 'Absent', 'from leave balance, else cut', 'bg-red-600'],
                     ] as const
                   ).map(([k, label, hint, dot]) => (
                     <button key={k} onClick={() => setDay.mutate(k)} disabled={setDay.isPending} className="btn-secondary text-sm flex items-center gap-2 justify-start">

@@ -61,7 +61,7 @@ export interface SalaryRow {
   typed: Record<'cfMis' | 'cfSmall' | 'cfBig' | 'smallCircles' | 'bigCircles' | 'adjSmall' | 'adjBig' | 'earlyComing' | 'cfEarly' | 'cfLeave' | 'closeLeave' | 'advance', number | null>;
   advanceLedger: { amount: number; start: string | null; open: number; planned: number; deduct: number; left: number; finish: string | null; history: { month: string; open: number; deduct: number; left: number }[]; items: { id: string; amount: number; recovered: number; givenOn: string | null; active: boolean; monthly: number; startMonth: string; department: string | null; approvedBy: string | null; note: string | null }[] };
   note: string | null;
-  result: { approved: number; absentDays: number; freeLeave: number; fromBalance: number; attendanceDays: number; leaveCut: number; autoLeaveCut: number; allDays: number; autoDays: number; daysCut: number; cutAmount: number | null; net: number | null };
+  result: { approved: number; absentDays: number; freeLeave: number; fromBalance: number; owed: number; attendanceDays: number; leaveCut: number; autoLeaveCut: number; allDays: number; autoDays: number; daysCut: number; cutAmount: number | null; net: number | null };
   cells: { date: string; att: string | null; note: string | null; mis: string | null }[] | null;
 }
 export interface SalaryData {

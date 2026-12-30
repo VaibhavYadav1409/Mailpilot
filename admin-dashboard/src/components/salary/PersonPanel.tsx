@@ -100,7 +100,8 @@ function Working({ r, d }: { r: SalaryRow; d: SalaryData }) {
   const n = (v: number, one: string) => `${v} ${one}${Math.abs(v) === 1 ? '' : 's'}`;
   const parts: [string, number, string][] = [
     ...(r.leaveCut !== null ? ([['Leave deduction', r.leaveCut, `typed by you (automatic: ${x.autoLeaveCut})`]] as [string, number, string][]) : ([['Leave', x.attendanceDays, `${x.approved} approved + ${x.absentDays} absent − ${x.freeLeave} free day${x.fromBalance ? ` − ${x.fromBalance} from leave balance` : ''}`],
-    ['Weekly off inside leave', r.weeklyOffs, r.weeklyOffDates.map(dayText).join(', ')]] as [string, number, string][])),
+    ['Weekly off inside leave', r.weeklyOffs, r.weeklyOffDates.map(dayText).join(', ')],
+    ['Opening balance below zero', x.owed, `opening leave balance −${x.owed}, cut this month`]] as [string, number, string][])),
     ['MIS', r.misDays, `${r.misBroughtForward} brought forward + ${n(r.redCircles, 'red circle')}, 5 = 1 day, ${r.misCarryForward} carried forward`],
     ...(['small', 'big'] as const).map((k): [string, number, string] => {
       const c = r.circles[k];

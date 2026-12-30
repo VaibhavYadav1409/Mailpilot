@@ -336,7 +336,7 @@ export default function PayrollPage() {
                         <td className="px-2 text-center">
                           {r.leave && <EditCell negative value={r.typed.closeLeave} auto={r.leave.autoClose} edited={r.typed.closeLeave !== null} label={`Closing leave balance of ${r.name}`} onSave={(v) => save(r, { closeLeave: num(v) })} className="w-14" />}
                         </td>
-                        <td className="px-2 text-center" title={r.weeklyOffs ? `${x.attendanceDays} for leave + ${r.weeklyOffs} weekly off (${r.weeklyOffDates.map(dayText).join(', ')})` : undefined}>
+                        <td className="px-2 text-center" title={r.weeklyOffs || x.owed ? [`${x.attendanceDays} for leave`, r.weeklyOffs > 0 && `${r.weeklyOffs} weekly off (${r.weeklyOffDates.map(dayText).join(', ')})`, x.owed > 0 && `${x.owed} opening balance below zero`].filter(Boolean).join(' + ') : undefined}>
                           {r.daysCut === null ? (
                             <EditCell value={r.leaveCut} auto={x.autoLeaveCut} max={31} edited={r.leaveCut !== null} label={`Leave deduction in days of ${r.name}`} onSave={(v) => save(r, { leaveCut: num(v) })} className={cn('w-14', x.leaveCut > 0 && 'font-semibold text-red-600')} />
                           ) : (

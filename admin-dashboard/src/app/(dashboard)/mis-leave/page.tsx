@@ -185,7 +185,7 @@ function RulesCard({ noticeDays, canEdit }: { noticeDays: number; canEdit: boole
       <div className="rounded-lg border border-amber-200 dark:border-amber-900 p-4">
         <p className="font-semibold text-amber-800 dark:text-amber-300">Emergency leave (EL)</p>
         <p className="text-gray-600 dark:text-gray-400 mt-1">
-          Leave form filled later than that, or leave in the <b>Intimation</b> part of the report without an advance application, whatever the reason. On the Payroll page it is <b>absent</b>. Every day is cut; the 1 free day a month is only for approved leave.
+          Leave form filled later than that, or leave in the <b>Intimation</b> part of the report without an advance application, whatever the reason. On the Payroll page it is <b>absent</b>. It is taken from the leave balance, and cut when there is no balance; the 1 free day a month is only for approved leave.
         </p>
       </div>
       <div className="rounded-lg border border-gray-200 dark:border-gray-800 p-4 space-y-2">
