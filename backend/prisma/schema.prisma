@@ -814,6 +814,7 @@ model SalaryEntry {
   cfEarly     Float?
   earlyLeaving Float?  // ED on the circle sheet (recorded only)
   cfLeave     Float?   // leave balance brought forward
+  holdDays    Float?   // days not cut this month but next month
   fromBalance Float?   // days covered from the leave balance (HR's decision)
   note        String?  @db.Text
   updatedById String?
@@ -822,6 +823,18 @@ model SalaryEntry {
 
   @@unique([companyId, personId, month])
   @@index([companyId, month])
+}
+
+// Links kept with a month's payroll. queryLink stays for later months until changed ("" = removed).
+model PayrollLinks {
+  id        String   @id @default(uuid())
+  companyId String
+  month     String   // YYYY-MM
+  misLink   String?  @db.Text // the month's MIS / circle sheet
+  queryLink String?  @db.Text // form for queries and corrections
+  updatedAt DateTime @updatedAt
+
+  @@unique([companyId, month])
 }
 
 // Money taken in advance, recovered from the salary every month from startMonth.

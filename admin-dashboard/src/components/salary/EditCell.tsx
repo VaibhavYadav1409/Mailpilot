@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useId, useState } from 'react';
 import { cn } from '@/utils/cn';
 
 /**
@@ -13,6 +13,7 @@ export function EditCell({
   edited,
   text,
   negative,
+  list,
   label,
   placeholder,
   onSave,
@@ -25,12 +26,15 @@ export function EditCell({
   text?: boolean;
   /** Numbers below zero are allowed. */
   negative?: boolean;
+  /** Suggestions while typing. */
+  list?: string[];
   label: string;
   placeholder?: string;
   onSave: (v: number | string | null) => Promise<unknown>;
   className?: string;
 }) {
   const shown = value !== null ? String(value) : auto !== undefined ? String(auto) : '';
+  const listId = useId();
   const [v, setV] = useState(shown);
   const [state, setState] = useState<'idle' | 'saving' | 'bad'>('idle');
   useEffect(() => {
@@ -54,7 +58,10 @@ export function EditCell({
   };
 
   return (
+    <>
+    {list && <datalist id={listId}>{list.map((x) => <option key={x} value={x} />)}</datalist>}
     <input
+      list={list ? listId : undefined}
       value={v}
       aria-label={label}
       title={edited && auto !== undefined ? `Typed by you. Automatic: ${auto}. Clear the box to go back.` : label}
@@ -79,5 +86,6 @@ export function EditCell({
         className,
       )}
     />
+    </>
   );
 }

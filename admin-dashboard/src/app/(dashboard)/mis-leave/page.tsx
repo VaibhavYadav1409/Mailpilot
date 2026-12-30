@@ -179,13 +179,13 @@ function RulesCard({ noticeDays, canEdit }: { noticeDays: number; canEdit: boole
       <div className="rounded-lg border border-sky-200 dark:border-sky-900 p-4">
         <p className="font-semibold text-sky-800 dark:text-sky-300">Planned leave (OL)</p>
         <p className="text-gray-600 dark:text-gray-400 mt-1">
-          Leave form filled at least <b>{noticeDays} days</b> before the leave starts. It needs no MIS. <b>Paid only</b> when the name is under <b>Advance Leave application received</b> for that day on any Intimation Report.
+          Leave form filled at least <b>{noticeDays} days</b> before the leave starts. It needs no MIS. Counts as <b>approved leave</b> on the Payroll page only when the name is under <b>Advance Leave application received</b> for that day on any Intimation Report.
         </p>
       </div>
       <div className="rounded-lg border border-amber-200 dark:border-amber-900 p-4">
         <p className="font-semibold text-amber-800 dark:text-amber-300">Emergency leave (EL)</p>
         <p className="text-gray-600 dark:text-gray-400 mt-1">
-          Leave form filled later than that, or leave in the <b>Intimation</b> part of the report without an advance application, whatever the reason. <b>Salary cut</b> — everyone&apos;s first unpaid day of the month is free.
+          Leave form filled later than that, or leave in the <b>Intimation</b> part of the report without an advance application, whatever the reason. On the Payroll page it is <b>absent</b>. Everyone gets 1 day a month free, for approved leave or absence; the rest is cut.
         </p>
       </div>
       <div className="rounded-lg border border-gray-200 dark:border-gray-800 p-4 space-y-2">

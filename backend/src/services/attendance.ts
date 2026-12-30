@@ -49,7 +49,7 @@ export class AttendanceError extends Error {
 
 /**
  * P   present            PL  present — late       PH  present — half day     PW  present — work from home
- * A   absent             OL  paid leave           EL  leave, salary cut        SO  Saturday off
+ * A   absent             OL  approved leave       EL  absent: leave not approved   SO  Saturday off
  * OFF Sunday / 2nd Saturday / holiday / weekly off
  * ?   named on the report for something else (e.g. "NISM exam") — HR to check
  * NR  no report uploaded for that working day       (blank) future / today before the report
@@ -83,8 +83,8 @@ export const ATT_CODES: {
     counts: "present",
   },
   { code: "A", label: "Absent", tone: "red", counts: "absent" },
-  { code: "OL", label: "Paid leave (advance leave application)", tone: "blue", counts: "leave" },
-  { code: "EL", label: "Leave — salary cut", tone: "purple", counts: "leave" },
+  { code: "OL", label: "Approved leave (advance leave application)", tone: "blue", counts: "leave" },
+  { code: "EL", label: "Absent (leave without an advance application)", tone: "purple", counts: "leave" },
   { code: "SO", label: "Saturday off", tone: "gray", counts: "off" },
   {
     code: "OFF",
@@ -152,7 +152,7 @@ export function attendanceFor(o: {
   if (o.date > o.today) return { code: null, note: null };
   if (o.off) return { code: "OFF", note: o.off.name };
   if (o.hrPresent) return { code: "P", note: "Present — set by HR" };
-  const paid: AttCell | null = o.advance ? { code: "OL", note: `Paid leave — ${o.advance}` } : null;
+  const paid: AttCell | null = o.advance ? { code: "OL", note: `Approved leave — ${o.advance}` } : null;
   const named = o.mentions ?? [];
   const has = (k: RowKind) => named.find((m) => m.kind === k);
   // They did come: late, half day, work from home, on duty.
@@ -203,11 +203,11 @@ export function weeklyOffsInLeave(days: { date: string; off: string | null; cell
 }
 
 /**
- * Days cut for each code: absent and unpaid leave = 1, half day = ½ (as on the
- * company's salary sheet). Paid leave, late, WFH, Saturday off = 0. The
- * company's 1 leave a month is taken off afterwards, on the Payroll page.
+ * Leave days for each code: approved leave and absent = 1, half day = ½ (as on
+ * the company's salary sheet). Late, WFH, Saturday off = 0. The company's 1
+ * leave a month is taken off afterwards, on the Payroll page.
  */
-export const ATT_CUT: Partial<Record<AttCode, number>> = { A: 1, EL: 1, PH: 0.5 };
+export const ATT_CUT: Partial<Record<AttCode, number>> = { A: 1, EL: 1, OL: 1, PH: 0.5 };
 
 export interface AttSummary {
   present: number;
@@ -216,11 +216,11 @@ export interface AttSummary {
   wfh: number;
   absent: number;
   leave: number;
-  /** Paid leave days (advance application). */
+  /** Approved leave days (advance application). */
   plannedLeave: number;
   /** Leave without an advance application (salary cut). */
   unplannedLeave: number;
-  /** Absent + unpaid leave + ½ for a half day (before the 1 leave a month). */
+  /** Absent + approved leave + ½ for a half day (before the 1 leave a month). */
   cutDays: number;
   saturdayOff: number;
   toCheck: number;
@@ -434,12 +434,12 @@ export async function getAttendanceMonth(
     },
     rules: [
       "Attendance comes from the Daily Intimation Report uploaded on Leave Records. Anyone not named on a day's report is present.",
-      'Paid leave (OL): the person is under "Advance Leave application received" for that day, on any report. It stays paid when the day\'s own report lists them too.',
-      "Leave (EL) and absent (A): on the day's report without an advance application = salary cut, whatever the reason.",
+      'Approved leave (OL): the person is under "Advance Leave application received" for that day, on any report. It stays approved when the day\'s own report lists them too.',
+      "Absent (A): absent, or on leave on the day's report without an advance application, whatever the reason.",
       "Half day = ½ day. Late, work from home and on duty count as present.",
       "Leave on both sides of a weekly off (e.g. Saturday and Monday): the weekly off is cut too, approved or not.",
-      "Everyone gets 1 leave a month from the company; it is taken off the absent days on the Payroll page.",
-      "Click a day to set it yourself: present, paid leave, leave (cut) or absent (cut). Your choice beats the report.",
+      "Everyone gets 1 leave a month from the company; it covers 1 day of approved leave or absence on the Payroll page. Every other day is cut, also approved leave.",
+      "Click a day to set it yourself: present, approved leave or absent. Your choice beats the report.",
       'A working day with no report uploaded shows "NR" and is not counted. A yellow "?" needs a check and is not cut.',
     ],
   };
@@ -467,7 +467,7 @@ export function attendanceBook(
     PW: 2,
     A: 3,
     OL: 4,
-    EL: 5,
+    EL: 3,
     SO: 6,
     OFF: 6,
     "?": 7,
@@ -481,8 +481,7 @@ export function attendanceBook(
     "Half day",
     "WFH",
     "Absent",
-    "Paid leave",
-    "Leave (cut)",
+    "Approved leave",
     "Days before free leave",
     "Attendance %",
     "No report",
@@ -528,28 +527,27 @@ export function attendanceBook(
             { v: r.name, s: 1 },
             ...a.days.map((d) => {
               const c = r.cells[d.date].code;
-              return { v: c ?? "", s: c ? (codeStyle[c] ?? 1) : 1 };
+              return { v: c === "EL" ? "A" : (c ?? ""), s: c ? (codeStyle[c] ?? 1) : 1 };
             }),
             { v: r.summary.present, s: 1 },
             { v: r.summary.late, s: 1 },
             { v: r.summary.halfDay, s: 1 },
             { v: r.summary.wfh, s: 1 },
-            { v: r.summary.absent, s: r.summary.absent ? 3 : 1 },
+            { v: r.summary.absent + r.summary.unplannedLeave, s: r.summary.absent + r.summary.unplannedLeave ? 3 : 1 },
             { v: r.summary.plannedLeave, s: 1 },
-            { v: r.summary.unplannedLeave, s: r.summary.unplannedLeave ? 3 : 1 },
             { v: r.summary.cutDays, s: r.summary.cutDays ? 3 : 1 },
             { v: r.summary.pct === null ? "" : `${r.summary.pct}%`, s: 1 },
             { v: r.summary.noReport, s: 1 },
           ]),
           [],
-          ...ATT_CODES.map((c) => [
+          ...ATT_CODES.filter((c) => c.code !== "EL").map((c) => [
             { v: c.code, s: codeStyle[c.code] ?? 1 },
             { v: c.label },
           ]),
           [],
-          ["Absent and leave without an advance application = 1 day; half day = ½; paid leave = no cut. The 1 free leave a month and weekly offs are on the Payroll tab."],
+          ["Absent (also leave without an advance application) and approved leave = 1 day; half day = ½. The 1 free leave a month and weekly offs are on the Payroll tab."],
         ],
-        colWidths: [24, ...a.days.map(() => 7), 9, 7, 9, 7, 8, 13, 15, 15, 13, 10],
+        colWidths: [24, ...a.days.map(() => 7), 9, 7, 9, 7, 8, 15, 15, 13, 10],
         freeze: { row: 3, col: 1 },
         tabColor: "16A34A",
       },

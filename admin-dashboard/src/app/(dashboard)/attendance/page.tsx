@@ -54,13 +54,13 @@ const CLS: Record<Code, string> = {
   PW: 'bg-teal-500 text-white',
   A: 'bg-red-600 text-white',
   OL: 'bg-blue-500 text-white',
-  EL: 'bg-purple-500 text-white',
+  EL: 'bg-red-600 text-white',
   SO: 'bg-gray-300 text-gray-700 dark:bg-gray-700 dark:text-gray-300',
   OFF: 'bg-gray-100 text-gray-400 dark:bg-gray-800 dark:text-gray-500',
   '?': 'bg-amber-400 text-amber-950',
   NR: 'border border-dashed border-gray-300 dark:border-gray-700 text-gray-400',
 };
-const SHORT: Record<Code, string> = { P: 'P', PL: 'L', PH: '½', PW: 'W', A: 'A', OL: 'OL', EL: 'EL', SO: 'SO', OFF: '', '?': '?', NR: '·' };
+const SHORT: Record<Code, string> = { P: 'P', PL: 'L', PH: '½', PW: 'W', A: 'A', OL: 'OL', EL: 'A', SO: 'SO', OFF: '', '?': '?', NR: '·' };
 const dmy = (d: string) => `${d.slice(8, 10)}-${d.slice(5, 7)}-${d.slice(0, 4)}`;
 const short = (d: string) => new Date(`${d}T00:00:00Z`).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', timeZone: 'UTC' });
 
@@ -71,7 +71,7 @@ export default function AttendancePage() {
   const [pick, setPick] = useState<{ employeeId: string; name: string; date: string; code: Code | null; note: string | null } | null>(null);
   const qc = useQueryClient();
   const setDay = useMutation({
-    mutationFn: async (decision: 'PRESENT' | 'PLANNED' | 'EMERGENCY' | 'ABSENT' | 'CLEAR') => api.post('/mis/attendance/day', { employeeId: pick!.employeeId, date: pick!.date, decision }),
+    mutationFn: async (decision: 'PRESENT' | 'PLANNED' | 'ABSENT' | 'CLEAR') => api.post('/mis/attendance/day', { employeeId: pick!.employeeId, date: pick!.date, decision }),
     onSuccess: () => {
       setPick(null);
       for (const k of ['attendance', 'salary', 'staff-summary', 'mis-circle', 'mis-leaves']) qc.invalidateQueries({ queryKey: [k] });
@@ -127,7 +127,7 @@ export default function AttendancePage() {
             {[
               ['Staff', d.totals.people, ''],
               [d.totals.presentToday === null ? "Today's report" : 'Present today', d.totals.presentToday === null ? 'Not uploaded' : `${d.totals.presentToday} / ${d.totals.people}`, d.totals.presentToday === null ? 'text-amber-600 text-base' : 'text-emerald-600'],
-              ['Unpaid days (before the 1 free leave)', d.totals.cutDays, 'text-red-600'],
+              ['Leave + absent days (before the 1 free leave)', d.totals.cutDays, 'text-red-600'],
               ['Reports uploaded', `${d.totals.reportsUploaded} / ${d.totals.workingDaysSoFar} working days`, 'text-base'],
             ].map(([l, v, c]) => (
               <div key={l as string} className="glass-card p-4">
@@ -139,7 +139,7 @@ export default function AttendancePage() {
 
           {d.totals.presentToday !== null && todayAbsent.length > 0 && (
             <div className="glass-card p-4 text-sm">
-              <b>Not present today ({short(d.today)}):</b> {todayAbsent.map((r) => `${r.name} (${r.cells[d.today].code})`).join(', ')}
+              <b>Not present today ({short(d.today)}):</b> {todayAbsent.map((r) => `${r.name} (${SHORT[r.cells[d.today].code!]})`).join(', ')}
             </div>
           )}
 
@@ -177,7 +177,7 @@ export default function AttendancePage() {
                       <div className="text-[9px]">{x.dow.slice(0, 2)}</div>
                     </th>
                   ))}
-                  {['Present', 'Late', '½', 'WFH', 'Absent', 'Paid leave', 'Leave (cut)', 'Days', '%'].map((h) => (
+                  {['Present', 'Late', '½', 'WFH', 'Absent', 'Approved leave', 'Days', '%'].map((h) => (
                     <th key={h} className="px-1.5 text-center font-medium text-gray-500">
                       {h}
                     </th>
@@ -207,9 +207,8 @@ export default function AttendancePage() {
                     <td className="text-center">{r.summary.late || ''}</td>
                     <td className="text-center">{r.summary.halfDay || ''}</td>
                     <td className="text-center">{r.summary.wfh || ''}</td>
-                    <td className={cn('text-center', r.summary.absent && 'font-semibold text-red-600')}>{r.summary.absent || ''}</td>
+                    <td className={cn('text-center', r.summary.absent + r.summary.unplannedLeave > 0 && 'font-semibold text-red-600')}>{r.summary.absent + r.summary.unplannedLeave || ''}</td>
                     <td className="text-center text-blue-600">{r.summary.plannedLeave || ''}</td>
-                    <td className={cn('text-center', r.summary.unplannedLeave && 'font-semibold text-purple-600')}>{r.summary.unplannedLeave || ''}</td>
                     <td className={cn('text-center', r.summary.cutDays && 'font-bold text-red-700')}>{r.summary.cutDays || ''}</td>
                     <td className="text-center text-gray-600">{r.summary.pct === null ? '—' : `${r.summary.pct}%`}</td>
                   </tr>
@@ -238,9 +237,8 @@ export default function AttendancePage() {
                   {(
                     [
                       ['PRESENT', 'Present', 'No salary cut', 'bg-emerald-500'],
-                      ['PLANNED', 'Paid leave', 'No salary cut', 'bg-blue-500'],
-                      ['EMERGENCY', 'Leave', '1 day salary cut', 'bg-purple-500'],
-                      ['ABSENT', 'Absent', '1 day salary cut', 'bg-red-600'],
+                      ['PLANNED', 'Approved leave', '1 a month free, rest cut', 'bg-blue-500'],
+                      ['ABSENT', 'Absent', '1 a month free, rest cut', 'bg-red-600'],
                     ] as const
                   ).map(([k, label, hint, dot]) => (
                     <button key={k} onClick={() => setDay.mutate(k)} disabled={setDay.isPending} className="btn-secondary text-sm flex items-center gap-2 justify-start">
@@ -262,7 +260,7 @@ export default function AttendancePage() {
 
           <div className="glass-card p-4 text-xs space-y-3">
             <div className="flex flex-wrap gap-3">
-              {d.codes.map((c) => (
+              {d.codes.filter((c) => c.code !== 'EL').map((c) => (
                 <span key={c.code} className="flex items-center gap-1.5">
                   <span className={cn('w-6 h-5 rounded flex items-center justify-center text-[10px] font-semibold', CLS[c.code])}>{SHORT[c.code]}</span>
                   {c.label}

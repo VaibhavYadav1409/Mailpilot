@@ -5,6 +5,7 @@ const db = vi.hoisted(() => ({
   entries: [] as any[],
   advances: [] as any[],
   offMis: [] as any[],
+  links: [] as any[],
   month: "2026-12",
 }));
 vi.mock("../src/lib/db", () => ({
@@ -12,6 +13,7 @@ vi.mock("../src/lib/db", () => ({
     salaryPerson: { findMany: vi.fn(async () => db.people), findFirst: vi.fn(async () => db.people[0]) },
     salaryEntry: { findMany: vi.fn(async (q: any) => db.entries.filter((e) => e.month <= q.where.month.lte).sort((a, b) => a.month.localeCompare(b.month))), updateMany: vi.fn() },
     salaryAdvance: { findMany: vi.fn(async () => db.advances), create: vi.fn(), updateMany: vi.fn(), deleteMany: vi.fn() },
+    payrollLinks: { findMany: vi.fn(async () => db.links), upsert: vi.fn() },
     auditLog: { create: vi.fn() },
     employee: { findMany: vi.fn(async () => db.offMis) },
     misLeave: { findMany: vi.fn(async () => leaveRows) },
@@ -57,28 +59,33 @@ import { buildXlsx } from "../src/lib/xlsx";
 import { attendanceFor } from "../src/services/attendance";
 import { leaveAndPresent } from "../src/services/misLeave";
 import { advanceFor, leaveBalanceFor, circlesFor, circleSum, computeSalary, daysInMonth } from "../src/services/payrollRules";
-import { getSalaryMonth, linkSalaryRows, parseSalaryFile, salaryBook, setAdvanceAmount } from "../src/services/salary";
+import { getSalaryMonth, linkSalaryRows, parseSalaryFile, salaryBook, savePayrollLinks, setAdvanceAmount } from "../src/services/salary";
 
-const base = { salary: 31000, monthDays: 31, paidAuto: 2, unpaidLeave: 1, absent: 1, halfDays: 0, weeklyOffs: 0, misDays: 1, smallDays: 0, bigDays: 0, paidLeave: null, freeLeave: null, fromBalance: null, otherDays: null, daysCut: null, nps: null, advance: 0 };
+const base = { salary: 31000, monthDays: 31, paidAuto: 2, unpaidLeave: 1, absent: 1, halfDays: 0, weeklyOffs: 0, misDays: 1, smallDays: 0, bigDays: 0, paidLeave: null, freeLeave: null, fromBalance: null, otherDays: null, heldBefore: 0, holdDays: null, daysCut: null, nps: null, advance: 0 };
 const NONE = { salary: null, nps: null, paidLeave: null, freeLeave: null, fromBalance: null, otherDays: null, daysCut: null, advance: null, note: null, smallCircles: null, bigCircles: null, cfSmall: null, cfBig: null, adjSmall: null, adjBig: null, earlyComing: null, cfEarly: null, earlyLeaving: null, cfLeave: null };
 const entry = (o: object) => ({ personId: "p1", month: "2026-12", ...NONE, ...o });
 
 describe("salary sum", () => {
-  it("absent 2 days = 1 day cut (1 free leave); paid leave is not cut; day = salary / days in the month", () => {
-    expect(computeSalary(base)).toMatchObject({ leaveDays: 4, paidLeave: 2, notPaid: 2, freeLeave: 1, attendanceDays: 1, autoDays: 2, cutAmount: 2000, net: 29000 });
+  it("1 day of leave is free, every other day is cut — also approved leave; day = salary / days in the month", () => {
+    expect(computeSalary(base)).toMatchObject({ leaveDays: 4, approved: 2, absentDays: 2, freeLeave: 1, attendanceDays: 3, autoDays: 4, cutAmount: 4000, net: 27000 });
     expect(["2026-12", "2026-11", "2027-02", "2028-02"].map(daysInMonth)).toEqual([31, 30, 28, 29]);
   });
   it("the free leave never goes below zero and doesn't cover weekly offs, MIS or circles", () => {
-    expect(computeSalary({ ...base, unpaidLeave: 0, absent: 0, misDays: 0 })).toMatchObject({ freeLeave: 0, autoDays: 0 });
-    expect(computeSalary({ ...base, unpaidLeave: 0, absent: 0, halfDays: 1, misDays: 0 })).toMatchObject({ freeLeave: 0.5, autoDays: 0 });
-    expect(computeSalary({ ...base, unpaidLeave: 0, absent: 0, weeklyOffs: 1, smallDays: 1, bigDays: 1 }).autoDays).toBe(4);
+    expect(computeSalary({ ...base, paidAuto: 0, unpaidLeave: 0, absent: 0, misDays: 0 })).toMatchObject({ freeLeave: 0, autoDays: 0 });
+    expect(computeSalary({ ...base, paidAuto: 0, unpaidLeave: 0, absent: 0, halfDays: 1, misDays: 0 })).toMatchObject({ freeLeave: 0.5, autoDays: 0 });
+    expect(computeSalary({ ...base, paidAuto: 0, unpaidLeave: 0, absent: 0, weeklyOffs: 1, smallDays: 1, bigDays: 1 }).autoDays).toBe(4);
   });
-  it("follows typed paid leave, free leave, leave balance, other days, NPS, advance", () => {
+  it("follows typed approved leave (a label only), free leave, leave balance, other days, NPS, advance", () => {
     expect(computeSalary({ ...base, paidLeave: 0, freeLeave: 0, fromBalance: 1, otherDays: 0.5, misDays: 0, nps: 500, advance: 2000 })).toMatchObject({ attendanceDays: 3, daysCut: 3.5, cutAmount: 3500, net: 25000 });
   });
+  it("days on hold are not cut now but next month", () => {
+    expect(computeSalary({ ...base, holdDays: 3 })).toMatchObject({ allDays: 4, autoDays: 1, cutAmount: 1000 });
+    expect(computeSalary({ ...base, holdDays: 9 }).autoDays).toBe(0);
+    expect(computeSalary({ ...base, paidAuto: 0, unpaidLeave: 0, absent: 0, misDays: 0, heldBefore: 3, holdDays: 1 }).autoDays).toBe(2);
+  });
   it("HR's own number of days wins — also 0; no salary = no amount", () => {
-    expect(computeSalary({ ...base, daysCut: 0 })).toMatchObject({ autoDays: 2, daysCut: 0, net: 31000 });
-    expect(computeSalary({ ...base, salary: null })).toMatchObject({ cutAmount: null, net: null, daysCut: 2 });
+    expect(computeSalary({ ...base, daysCut: 0 })).toMatchObject({ autoDays: 4, daysCut: 0, net: 31000 });
+    expect(computeSalary({ ...base, salary: null })).toMatchObject({ cutAmount: null, net: null, daysCut: 4 });
   });
 });
 
@@ -153,6 +160,17 @@ describe("leave balance", () => {
   });
 });
 
+describe("the month's links", () => {
+  it("keeps web links only; the query form stays for later months, the MIS sheet doesn't", async () => {
+    await expect(savePayrollLinks("c", "me", "2026-12", { misLink: "javascript:alert(1)" })).rejects.toThrow("https://");
+    await savePayrollLinks("c", "me", "2026-12", { queryLink: " https://forms.gle/x " });
+    expect(prisma.payrollLinks.upsert).toHaveBeenCalledWith(expect.objectContaining({ update: { misLink: undefined, queryLink: "https://forms.gle/x" } }));
+    db.links = [{ month: "2026-11", misLink: "https://a", queryLink: "https://q" }, { month: "2026-12", misLink: null, queryLink: null }];
+    expect((await getSalaryMonth("c", "2026-12")).links).toEqual({ mis: null, query: "https://q" });
+    db.links = [];
+  });
+});
+
 describe("the Advance amount box", () => {
   const set = (amount: number | null, month = "2026-12") => setAdvanceAmount("c", "me", month, { personId: "p1" }, amount);
   beforeEach(() => {
@@ -199,26 +217,40 @@ describe("salary month", () => {
     const s = await getSalaryMonth("c", "2026-12");
     const a = s.rows.find((r) => r.employeeId === "a")!;
     expect(a).toMatchObject({ salary: 30000, nps: 500, advance: 100, daysCut: null, toCheck: 1 });
-    // 2 not paid − 1 free + 1 Sunday + 1 MIS = 3 days of 30000 / 31.
-    expect(a.result).toMatchObject({ daysCut: 3, cutAmount: 2903, net: 26497 });
+    // 2 approved + 2 absent − 1 concession + 1 Sunday + 1 MIS = 5 days of 30000 / 31.
+    expect(a.result).toMatchObject({ approved: 2, absentDays: 2, daysCut: 5, cutAmount: 4839, net: 24561 });
     expect(a.cells).toEqual([{ date: "2026-12-01", att: "EL", note: "x", mis: "EL" }]);
     expect(s.hidden).toEqual([{ personId: "p2", name: "Boss Test" }]);
     expect(s.rows.map((r) => r.name)).toEqual(["Asha Test", "Outside Person"]);
-    expect(s.totals).toMatchObject({ net: 36174, salary: 40000, daysCut: 4 });
+    expect(s.totals).toMatchObject({ net: 34238, salary: 40000, daysCut: 6, approvedLeave: 2, absent: 4 });
   });
   it("payable days = present, a half day ½; working days are the whole month", async () => {
     const s = await getSalaryMonth("c", "2026-12");
     expect(s.workingDays).toBe(1);
     expect(s.rows[0]).toMatchObject({ payableDays: 18, dayRate: 967.74 });
   });
-  it("in January the balance earned in December covers an absent day", async () => {
+  it("last month's hold is cut this month only", async () => {
+    db.entries = [entry({ month: "2026-10", holdDays: 5 }), entry({ month: "2026-11", salary: 30000, holdDays: 4 })];
+    const a = (await getSalaryMonth("c", "2026-12")).rows.find((r) => r.employeeId === "a")!;
+    expect(a).toMatchObject({ heldBefore: 4, holdDays: null, result: { daysCut: 9 } });
+  });
+  it("in January the balance earned in December covers leave days", async () => {
     db.month = "2027-01";
     db.entries = [entry({ month: "2026-12", salary: 31000, cfLeave: 1 })];
     const a = (await getSalaryMonth("c", "2027-01")).rows.find((r) => r.employeeId === "a")!;
     db.month = "2026-12";
-    // December (read from attendance): every day present → 1 + 1. January: 2 not paid − 1 free − 1 from the balance.
-    expect(a.leave).toEqual({ open: 2, available: 3, auto: 1, used: 1, earned: 0, close: 1 });
-    expect(a.result).toMatchObject({ freeLeave: 1, fromBalance: 1, attendanceDays: 0 });
+    // December (read from attendance): every day present → 1 + 1. January: 4 leave days − 1 free − 2 from the balance = 1.
+    expect(a.leave).toEqual({ open: 2, available: 3, auto: 2, used: 2, earned: 0, close: 0 });
+    expect(a.result).toMatchObject({ freeLeave: 1, fromBalance: 2, attendanceDays: 1 });
+  });
+  it("numbers people inside each company, from 1 again for the next", async () => {
+    db.people = [["p1", "a", "Asha Test", " Beta Ltd"], ["p2", "b", "Boss Test", "ALPHA LTD"], ["p3", null, "Outside Person", "beta ltd"], ["p4", null, "Zed", null], ["p5", null, "Con", "Alpha Ltd", true]].map(([id, employeeId, name, firm, contract]) => ({ id, employeeId, name, firm, contract, hidden: false }));
+    const s = await getSalaryMonth("c", "2026-12");
+    expect(s.rows.map((r) => `${r.company} ${r.sl} ${r.name}`)).toEqual(["ALPHA LTD 1 Boss Test", "BETA LTD 1 Asha Test", "BETA LTD 2 Outside Person", "COMPANY NOT SET 1 Zed", "CONTRACTUAL AND OTHER 1 Con"]);
+    expect(s.period).toEqual({ from: "2026-12-01", to: "2026-12-31" });
+    const tab = salaryBook(s).sheets[0].rows as { v: string }[][];
+    expect(tab[1][0].v).toContain("01 December 2026 to 31 December 2026");
+    expect(tab[3][1].v).toBe("ALPHA LTD (1)");
   });
   it("the Excel ends with the actual salary and has the same width in every row", async () => {
     const rows = salaryBook(await getSalaryMonth("c", "2026-12")).sheets[0].rows;

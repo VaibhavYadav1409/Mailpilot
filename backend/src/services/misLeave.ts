@@ -36,7 +36,7 @@ export class LeaveError extends Error {
 export type LeaveType = "PLANNED" | "EMERGENCY" | "ABSENT" | "SATURDAY_OFF";
 /** Not leave: HR marked the day as present on the Attendance page. Never shown on Leave Records. */
 export const PRESENT_TYPE = "PRESENT";
-/** leaveKind of a day HR marked as paid leave. */
+/** leaveKind of a day HR marked as approved leave. */
 export const PAID_KIND = "PAID";
 export const LEAVE_TYPES: LeaveType[] = ["PLANNED", "EMERGENCY", "ABSENT", "SATURDAY_OFF"];
 const LEAVE_LABEL: Record<LeaveType, string> = { PLANNED: "Planned leave", EMERGENCY: "Emergency leave", ABSENT: "Absent", SATURDAY_OFF: "Saturday off" };
@@ -653,7 +653,7 @@ export const ATTENDANCE_NOTE = "Set on the Attendance page";
 
 /**
  * HR's decision for one person on one day (Attendance page):
- *   PLANNED   paid leave — no salary cut
+ *   PLANNED   approved leave
  *   EMERGENCY leave — 1 day's salary cut
  *   ABSENT    absent — 1 day's salary cut
  *   CLEAR     remove HR's decision (back to the report / leave form)
@@ -672,7 +672,7 @@ export async function setAttendanceDay(companyId: string, actorId: string, emplo
     });
     return null;
   }
-  const reason = decision === "PLANNED" ? "Paid leave — set by HR (no salary cut)" : decision === "EMERGENCY" ? "Leave — set by HR (salary cut)" : "Absent — set by HR (salary cut)";
+  const reason = decision === "PLANNED" ? "Approved leave — set by HR" : decision === "EMERGENCY" ? "Leave — set by HR (salary cut)" : "Absent — set by HR (salary cut)";
   const made = await createLeave(companyId, actorId, { employeeId, from: date, to: date, type: decision, reason, note: ATTENDANCE_NOTE });
   if (decision === "PLANNED") await prisma.misLeave.update({ where: { id: made.id }, data: { leaveKind: PAID_KIND } });
   return made;

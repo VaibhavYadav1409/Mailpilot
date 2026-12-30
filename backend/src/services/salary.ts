@@ -24,6 +24,11 @@ export class SalaryError extends Error {
   }
 }
 
+/** Headings for people without a paying company, and for "Contractual and Other". */
+const NO_COMPANY = "COMPANY NOT SET";
+const CONTRACT_GROUP = "CONTRACTUAL AND OTHER";
+const fullDate = (d: string) => new Date(`${d}T00:00:00Z`).toLocaleDateString("en-GB", { day: "2-digit", month: "long", year: "numeric", timeZone: "UTC" });
+
 const monthName = (month: string, style: "long" | "short" = "long") => new Date(`${month}-01T00:00:00Z`).toLocaleDateString("en-GB", { month: style, timeZone: "UTC" });
 
 // ---------------------------------------------------------------------------
@@ -42,12 +47,13 @@ async function salaryData(companyId: string, monthParam?: string, now = new Date
   const { att, mis, summary } = data;
   const month = summary.month;
   const monthDays = daysInMonth(month);
-  const [people, entries, advances, offMis] = await Promise.all([
+  const [people, entries, advances, offMis, linkRows] = await Promise.all([
     prisma.salaryPerson.findMany({ where: { companyId } }),
     // Salary, NPS, circles and advances carry forward, so earlier months are needed too.
     prisma.salaryEntry.findMany({ where: { companyId, month: { lte: month } }, orderBy: { month: "asc" } }),
     prisma.salaryAdvance.findMany({ where: { companyId }, orderBy: { startMonth: "asc" } }),
     prisma.employee.findMany({ where: { companyId, misExempt: true }, select: { id: true } }),
+    prisma.payrollLinks.findMany({ where: { companyId, month: { lte: month } }, orderBy: { month: "asc" } }),
   ]);
   const exempt = new Set(offMis.map((e) => e.id));
   const entriesOf = new Map<string, typeof entries>();
@@ -94,6 +100,8 @@ async function salaryData(companyId: string, monthParam?: string, now = new Date
       freeLeave: e?.freeLeave ?? null,
       fromBalance: e?.fromBalance ?? leave?.auto ?? null,
       otherDays: e?.otherDays ?? null,
+      heldBefore: mine.find((x) => x.month === previousMonth(month))?.holdDays ?? 0,
+      holdDays: e?.holdDays ?? null,
       daysCut: e?.daysCut ?? null,
       nps: last("nps"),
       advance: advance.deduct,
@@ -144,7 +152,7 @@ async function salaryData(companyId: string, monthParam?: string, now = new Date
   };
 
   const hidden: { personId: string; name: string }[] = [];
-  const rows: ReturnType<typeof build>[] = [];
+  const built: ReturnType<typeof build>[] = [];
   const seen = new Set<string>();
   // Everyone with attendance or MIS, then payroll people who are only on this page.
   for (const r of [...att.rows, ...mis.rows]) {
@@ -152,14 +160,19 @@ async function salaryData(companyId: string, monthParam?: string, now = new Date
     seen.add(r.employeeId);
     const p = personOf.get(r.employeeId) ?? null;
     if (p?.hidden) hidden.push({ personId: p.id, name: r.name });
-    else rows.push(build(p, r.employeeId, r.name));
+    else built.push(build(p, r.employeeId, r.name));
   }
   for (const p of people) {
     if (p.employeeId && seen.has(p.employeeId)) continue;
     if (p.hidden) hidden.push({ personId: p.id, name: p.name });
-    else rows.push(build(p, p.employeeId, p.name));
+    else built.push(build(p, p.employeeId, p.name));
   }
-  rows.sort((x, y) => Number(x.contract) - Number(y.contract) || x.name.localeCompare(y.name));
+  // Company by company, each numbered from 1; no company, then contractual people, at the end.
+  const last = (r: { company: string }) => (r.company === CONTRACT_GROUP ? 2 : r.company === NO_COMPANY ? 1 : 0);
+  const rows = built
+    .map((r) => ({ ...r, company: r.contract ? CONTRACT_GROUP : r.firm?.trim().toUpperCase() || NO_COMPANY, sl: 0 }))
+    .sort((x, y) => last(x) - last(y) || x.company.localeCompare(y.company) || x.name.localeCompare(y.name));
+  rows.forEach((r, i) => (r.sl = rows[i - 1]?.company === r.company ? rows[i - 1].sl + 1 : 1));
   hidden.sort((x, y) => x.name.localeCompare(y.name));
 
   const sum = (f: (r: (typeof rows)[number]) => number | null) => r2(rows.reduce((n, r) => n + (f(r) ?? 0), 0));
@@ -167,6 +180,13 @@ async function salaryData(companyId: string, monthParam?: string, now = new Date
   const salary = {
     month,
     title: summary.title,
+    /** First and last day the salary is for, and of the late circles counted in it. */
+    period: { from: `${month}-01`, to: `${month}-${monthDays}` },
+    circlePeriod: { from: `${previousMonth(month)}-01`, to: `${previousMonth(month)}-${daysInMonth(previousMonth(month))}` },
+    links: {
+      mis: linkRows.find((l) => l.month === month)?.misLink || null,
+      query: linkRows.reduce<string | null>((v, l) => l.queryLink ?? v, null) || null,
+    },
     today: summary.today,
     isRunning: summary.today.slice(0, 7) === month,
     dayDivisor: monthDays,
@@ -190,7 +210,8 @@ async function salaryData(companyId: string, monthParam?: string, now = new Date
       withoutSalary: rows.filter((r) => r.salary === null && !r.contract).length,
       salary: sum((r) => r.salary),
       daysCut: sum((r) => r.result.daysCut),
-      paidLeave: sum((r) => r.result.paidLeave),
+      approvedLeave: sum((r) => r.result.approved),
+      absent: sum((r) => r.result.absentDays),
       cutAmount: sum((r) => r.result.cutAmount),
       nps: paidRows((r) => r.nps),
       advance: paidRows((r) => r.advance),
@@ -208,7 +229,7 @@ export interface PersonKey {
   personId?: string | null;
   employeeId?: string | null;
 }
-export const NUMBER_FIELDS = ["salary", "nps", "advance", "paidLeave", "freeLeave", "fromBalance", "otherDays", "daysCut", "smallCircles", "bigCircles", "cfMis", "cfSmall", "cfBig", "adjSmall", "adjBig", "earlyComing", "cfEarly", "earlyLeaving", "cfLeave"] as const;
+export const NUMBER_FIELDS = ["salary", "nps", "advance", "paidLeave", "freeLeave", "fromBalance", "holdDays", "otherDays", "daysCut", "smallCircles", "bigCircles", "cfMis", "cfSmall", "cfBig", "adjSmall", "adjBig", "earlyComing", "cfEarly", "earlyLeaving", "cfLeave"] as const;
 export type EntryPatch = Partial<Record<(typeof NUMBER_FIELDS)[number], number | null>> & { note?: string | null };
 
 /** The salary-list record for a person (made the first time an employee is edited). */
@@ -259,6 +280,21 @@ export async function savePersonInfo(companyId: string, key: PersonKey, info: { 
   const p = await findOrAddPerson(companyId, key);
   const clean = (v: string | null | undefined) => (v === undefined ? undefined : v?.replace(/\s+/g, " ").trim().slice(0, 300) || null);
   await prisma.salaryPerson.update({ where: { id: p.id }, data: { aliases: clean(info.aliases), shift: clean(info.shift), firm: clean(info.firm) } });
+}
+
+/** Links kept with the month: its MIS / circle sheet, and the query form. Empty = removed. */
+export async function savePayrollLinks(companyId: string, actorId: string, month: string, links: { misLink?: string | null; queryLink?: string | null }) {
+  if (!MONTH.test(month)) throw new SalaryError(400, "Invalid month — use YYYY-MM.");
+  const clean = (v: string | null | undefined) => {
+    if (v === undefined) return undefined;
+    const t = (v ?? "").trim();
+    // They are opened with a click, so only web links.
+    if (t && !/^https?:\/\/[^\s]+$/i.test(t)) throw new SalaryError(400, "Paste the full link, starting with https://");
+    return t;
+  };
+  const data = { misLink: clean(links.misLink), queryLink: clean(links.queryLink) };
+  await prisma.payrollLinks.upsert({ where: { companyId_month: { companyId, month } }, update: data, create: { companyId, month, ...data } });
+  await prisma.auditLog.create({ data: { companyId, employeeId: actorId, action: "PAYROLL_LINKS_CHANGED", metadata: { month, fields: Object.keys(links) } } });
 }
 
 /** Take someone off MIS (no checks, circles or MIS emails), or put them back. Attendance and salary stay. */
@@ -593,8 +629,8 @@ export function salaryBook(s: Awaited<ReturnType<typeof getSalaryMonth>>): XlsxB
   const sum = (f: (r: Row) => number | null) => r2(s.rows.reduce((n, r) => n + (f(r) ?? 0), 0));
   // [heading, width, style, value, total]
   const cols: [string, number, number, (r: Row) => string | number, (number | string)?][] = [
-    ["Name", 28, 1, (r) => r.name, "TOTAL"],
-    ["Company", 26, 1, (r) => r.firm ?? ""],
+    ["Sl. No", 7, 2, (r) => r.sl],
+    ["Name", 34, 1, (r) => r.name, "TOTAL"],
     ["Office time", 22, 1, (r) => r.shift ?? ""],
     ["Advance amount", 11, 5, (r) => r.advanceLedger.amount, sum((r) => r.advanceLedger.amount)],
     ["Advance deducted this month", 11, 5, (r) => r.advance, s.totals.advance],
@@ -603,9 +639,9 @@ export function salaryBook(s: Awaited<ReturnType<typeof getSalaryMonth>>): XlsxB
     ["Monthly salary", 12, 5, (r) => r.salary ?? "Not set", s.totals.salary],
     ["Total working days", 9, 2, (r) => (r.payableDays === null ? "" : s.workingDays)],
     ["Payable days", 9, 2, (r) => v(r.payableDays)],
-    ["DAYS TO CUT", 9, 3, (r) => r.result.daysCut, s.totals.daysCut],
-    ["Paid leave (approved)", 10, 2, (r) => r.result.paidLeave, s.totals.paidLeave],
-    ["Unpaid leave", 9, 2, (r) => r.result.notPaid, sum((r) => r.result.notPaid)],
+    ["UNPAID LEAVE (total days cut)", 12, 3, (r) => r.result.daysCut, s.totals.daysCut],
+    ["Approved leave", 10, 2, (r) => r.result.approved, s.totals.approvedLeave],
+    ["Absent", 9, 2, (r) => r.result.absentDays, s.totals.absent],
     ["MIS approved", 9, 2, (r) => (r.offMis ? "Off MIS" : r.misComplete)],
     ["MIS not approved (red)", 11, 2, (r) => r.redCircles, sum((r) => r.redCircles)],
     ["MIS brought forward", 10, 2, (r) => r.misBroughtForward, sum((r) => r.misBroughtForward)],
@@ -624,21 +660,23 @@ export function salaryBook(s: Awaited<ReturnType<typeof getSalaryMonth>>): XlsxB
     }),
     ["Early coming (EC)", 9, 2, (r) => r.circles.early.current],
     ["Early leaving (ED)", 9, 2, (r) => r.earlyLeaving ?? 0],
-    ["Leave (no advance application)", 12, 2, (r) => r.unpaidLeave, sum((r) => r.unpaidLeave)],
-    ["Absent", 8, 2, (r) => r.absent, sum((r) => r.absent)],
     ["Half day", 7, 2, (r) => r.halfDays],
     ["Late", 6, 2, (r) => r.late],
     ["WFH", 6, 2, (r) => r.wfh],
-    ["Free leave", 8, 2, (r) => r.result.freeLeave, sum((r) => r.result.freeLeave)],
-    ["Leave / absent cut", 10, 2, (r) => r.result.attendanceDays, sum((r) => r.result.attendanceDays)],
+    ["Concession (free leave)", 11, 2, (r) => r.result.freeLeave, sum((r) => r.result.freeLeave)],
+    ["Leave cut", 9, 2, (r) => r.result.attendanceDays, sum((r) => r.result.attendanceDays)],
     ["Weekly off cut", 9, 2, (r) => r.weeklyOffs, sum((r) => r.weeklyOffs)],
     ["Leave balance: opening", 10, 2, (r) => v(r.leave?.open ?? null)],
     ["Leave balance: available", 10, 2, (r) => v(r.leave?.available ?? null)],
     ["Leave balance: used", 10, 2, (r) => r.result.fromBalance, sum((r) => r.result.fromBalance)],
     ["Leave balance: earned", 10, 2, (r) => v(r.leave?.earned ?? null), sum((r) => r.leave?.earned ?? 0)],
     ["Leave balance: closing", 10, 3, (r) => v(r.leave?.close ?? null), sum((r) => r.leave?.close ?? 0)],
+    ["Hold from last month", 9, 2, (r) => r.heldBefore, sum((r) => r.heldBefore)],
+    ["Hold (cut next month)", 9, 3, (r) => r.holdDays ?? 0, sum((r) => r.holdDays)],
     ["Other days", 9, 2, (r) => r.otherDays ?? 0, sum((r) => r.otherDays)],
-    ["Note", 44, 8, (r) => [r.daysCut !== null ? `Days cut typed by HR (automatic: ${r.result.autoDays})` : null, r.note].filter(Boolean).join(" · ")],
+    ["Note", 44, 8, (r) => [r.daysCut !== null ? `Unpaid leave typed by HR (automatic: ${r.result.autoDays})` : null, r.note].filter(Boolean).join(" · ")],
+    ["MIS sheet", 14, 1, () => s.links.mis ?? ""],
+    ["Query form", 14, 1, () => s.links.query ?? ""],
     [`One day's salary (÷ ${s.dayDivisor})`, 11, 5, (r) => v(r.dayRate)],
     ["Amount cut", 11, 5, (r) => v(r.result.cutAmount), s.totals.cutAmount],
     ["ACTUAL SALARY", 14, 6, (r) => v(r.result.net), s.totals.net],
@@ -655,19 +693,25 @@ export function salaryBook(s: Awaited<ReturnType<typeof getSalaryMonth>>): XlsxB
       { border: true, align: "right", bold: true, fill: "DCFCE7", color: "166534" },
       { border: true, bold: true, fill: "F3F4F6", align: "right" },
       { border: true, wrap: true },
+      { border: true, bold: true, fill: "DBEAFE", color: "1E3A8A" },
     ],
     sheets: [
       {
         name: "Payroll",
         rows: [
-          [{ v: `PAYROLL — ${s.title.toUpperCase()} (${s.dayDivisor} days)${s.isRunning ? ` — up to ${s.today}, month not finished` : ""}`, s: 4 }],
-          [],
+          [{ v: `PAYROLL — ${s.title.toUpperCase()}`, s: 4 }],
+          [{ v: `Salary period: ${fullDate(s.period.from)} to ${fullDate(s.period.to)} (${s.dayDivisor} days)${s.isRunning ? `. Month not finished: attendance up to ${fullDate(s.today)}` : ""}. Late circles: ${fullDate(s.circlePeriod.from)} to ${fullDate(s.circlePeriod.to)}.` }],
           cols.map((c) => ({ v: c[0], s: 0 })),
-          ...s.rows.map((r) => cols.map((c) => ({ v: c[3](r), s: c[2] }))),
+          ...s.rows.flatMap((r) => {
+            const line = cols.map((c) => ({ v: c[3](r), s: c[2] }));
+            if (r.sl > 1) return [line];
+            const n = s.rows.filter((x) => x.company === r.company).length;
+            return [cols.map((_, i) => ({ v: i === 1 ? `${r.company} (${n})` : "", s: 9 })), line];
+          }),
           cols.map((c) => ({ v: c[4] ?? "", s: 7 })),
         ],
         colWidths: cols.map((c) => c[1]),
-        freeze: { row: 3, col: 1 },
+        freeze: { row: 3, col: 2 },
         tabColor: "166534",
       },
       {

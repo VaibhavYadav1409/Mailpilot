@@ -13,8 +13,8 @@ const ATT: Record<string, [string, string, string]> = {
   PH: ['½', 'Present — half day', 'bg-emerald-300 text-emerald-900'],
   PW: ['W', 'Work from home', 'bg-teal-500 text-white'],
   A: ['A', 'Absent', 'bg-red-600 text-white'],
-  OL: ['PL', 'Paid leave', 'bg-blue-500 text-white'],
-  EL: ['LV', 'Leave — salary cut', 'bg-purple-500 text-white'],
+  OL: ['AL', 'Approved leave', 'bg-blue-500 text-white'],
+  EL: ['A', 'Absent (leave without an advance application)', 'bg-red-600 text-white'],
   SO: ['SO', 'Saturday off', 'bg-gray-300 text-gray-700 dark:bg-gray-700 dark:text-gray-300'],
   OFF: ['', 'Off day', 'bg-gray-100 dark:bg-gray-800'],
   '?': ['?', 'Check', 'bg-amber-400 text-amber-950'],
@@ -27,8 +27,7 @@ const MIS: Record<string, [string, string]> = {
 };
 const DECISIONS = [
   ['PRESENT', 'Present', 'bg-emerald-500'],
-  ['PLANNED', 'Paid leave', 'bg-blue-500'],
-  ['EMERGENCY', 'Leave (cut)', 'bg-purple-500'],
+  ['PLANNED', 'Approved leave', 'bg-blue-500'],
   ['ABSENT', 'Absent', 'bg-red-600'],
 ] as const;
 
@@ -43,7 +42,7 @@ export function DayStrip({ row, today }: { row: SalaryRow; today: string }) {
       setDate(null);
     },
   });
-  if (!row.cells) return <p className="text-sm text-gray-500">No attendance for this line. Type the number of days in &quot;Days to cut&quot; if something should be cut.</p>;
+  if (!row.cells) return <p className="text-sm text-gray-500">No attendance for this line. Type the number of days in &quot;Unpaid leave&quot; if something should be cut.</p>;
   const picked = row.cells.find((c) => c.date === date);
   return (
     <div className="space-y-3">

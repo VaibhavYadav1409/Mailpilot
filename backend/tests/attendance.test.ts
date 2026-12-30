@@ -53,9 +53,9 @@ describe("salary cut and HR's own choice", () => {
     expect(day([m("LATE")], { leave: { ...leave, paid: false } }).code).toBe("?"); // the two don't agree
     expect(day([], { leave: { ...leave, paid: false }, advance: "x" }).code).toBe("OL");
   });
-  it("absent and leave cost a day, half day ½; paid leave and late nothing", () => {
+  it("absent and leave cost a day, approved leave a day, half day ½; late nothing", () => {
     const s = summarize(["P", "PL", "PH", "A", "EL", "EL", "OL", "SO", "?", "NR"].map((code) => ({ code: code as never, note: null })));
-    expect(s).toMatchObject({ absent: 1, plannedLeave: 1, unplannedLeave: 2, cutDays: 3.5 });
+    expect(s).toMatchObject({ absent: 1, plannedLeave: 1, unplannedLeave: 2, cutDays: 4.5 });
   });
 });
 

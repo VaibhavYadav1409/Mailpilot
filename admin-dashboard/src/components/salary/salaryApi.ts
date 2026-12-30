@@ -8,11 +8,14 @@ export interface CircleSum {
   next: number;
 }
 type NumberField =
-  | 'salary' | 'nps' | 'advance' | 'paidLeave' | 'freeLeave' | 'fromBalance' | 'otherDays' | 'daysCut'
+  | 'salary' | 'nps' | 'advance' | 'paidLeave' | 'freeLeave' | 'fromBalance' | 'holdDays' | 'otherDays' | 'daysCut'
   | 'smallCircles' | 'bigCircles' | 'cfMis' | 'cfSmall' | 'cfBig' | 'adjSmall' | 'adjBig' | 'earlyComing' | 'cfEarly' | 'earlyLeaving' | 'cfLeave';
 export type EntryPatch = Partial<Record<NumberField, number | null>> & { note?: string | null };
 
 export interface SalaryRow {
+  /** Number inside the company. */
+  sl: number;
+  company: string;
   personId: string | null;
   employeeId: string | null;
   name: string;
@@ -32,6 +35,8 @@ export interface SalaryRow {
   freeLeave: number | null;
   fromBalance: number | null;
   otherDays: number | null;
+  heldBefore: number;
+  holdDays: number | null;
   daysCut: number | null;
   nps: number | null;
   advance: number;
@@ -57,12 +62,15 @@ export interface SalaryRow {
   typed: Record<'cfMis' | 'cfSmall' | 'cfBig' | 'smallCircles' | 'bigCircles' | 'adjSmall' | 'adjBig' | 'earlyComing' | 'cfEarly' | 'cfLeave' | 'fromBalance' | 'advance', number | null>;
   advanceLedger: { amount: number; start: string | null; open: number; planned: number; deduct: number; left: number; items: { id: string; amount: number; monthly: number; startMonth: string; department: string | null; approvedBy: string | null; note: string | null }[] };
   note: string | null;
-  result: { leaveDays: number; paidLeave: number; notPaid: number; freeLeave: number; fromBalance: number; attendanceDays: number; autoDays: number; daysCut: number; cutAmount: number | null; net: number | null };
+  result: { leaveDays: number; approved: number; absentDays: number; freeLeave: number; fromBalance: number; attendanceDays: number; allDays: number; autoDays: number; daysCut: number; cutAmount: number | null; net: number | null };
   cells: { date: string; att: string | null; note: string | null; mis: string | null }[] | null;
 }
 export interface SalaryData {
   month: string;
   title: string;
+  period: { from: string; to: string };
+  circlePeriod: { from: string; to: string };
+  links: { mis: string | null; query: string | null };
   today: string;
   isRunning: boolean;
   dayDivisor: number;
@@ -86,7 +94,8 @@ export interface SalaryData {
     withoutSalary: number;
     salary: number;
     daysCut: number;
-    paidLeave: number;
+    approvedLeave: number;
+    absent: number;
     cutAmount: number;
     nps: number;
     advance: number;
@@ -97,4 +106,5 @@ export interface SalaryData {
 export const rs = (n: number | null) => (n === null ? '—' : `₹${n.toLocaleString('en-IN', { maximumFractionDigits: 0 })}`);
 export const errText = (e: unknown, fallback: string) => (e as { response?: { data?: { error?: string } } })?.response?.data?.error ?? fallback;
 export const keyOf = (r: Pick<SalaryRow, 'personId' | 'employeeId'>) => r.employeeId ?? r.personId ?? '';
+export const fullDate = (d: string) => new Date(`${d}T00:00:00Z`).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' });
 export const dayText = (d: string) => new Date(`${d}T00:00:00Z`).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', timeZone: 'UTC' });

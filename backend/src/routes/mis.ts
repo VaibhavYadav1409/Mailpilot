@@ -18,7 +18,7 @@ import { MisGraphError, buildMisAuthUrl, scopesAllowWrite } from "../services/mi
 import { StuckError, dismissStuckTask, listStuck, runStuckTasks, updateStuckSettings } from "../services/misStuckJob";
 import { getMisHealth, recheckDays } from "../services/misHealth";
 import { AttendanceError, attendanceXlsx, getAttendanceMonth } from "../services/attendance";
-import { NUMBER_FIELDS, SalaryError, addAdvance, addSalaryPerson, applySalaryImport, clearOtherDays, removeAdvance, savePersonInfo, setMisNeeded, setAdvanceAmount, getSalaryMonth, previewSalaryFile, salaryXlsx, saveSalaryEntry, setSalaryHidden } from "../services/salary";
+import { NUMBER_FIELDS, SalaryError, addAdvance, addSalaryPerson, applySalaryImport, clearOtherDays, removeAdvance, savePersonInfo, setMisNeeded, setAdvanceAmount, savePayrollLinks, getSalaryMonth, previewSalaryFile, salaryXlsx, saveSalaryEntry, setSalaryHidden } from "../services/salary";
 import { prisma } from "../lib/db";
 import { getMisDaysForEmployee } from "../services/msiService";
 import { CircleError, circleWorkbook, getCircleMonth, setCircleMark } from "../services/misCircle";
@@ -1085,6 +1085,20 @@ misRouter.put("/salary/person-info", requireAuth, requireMinRole("ADMIN"), async
   if (!body.success) return res.status(400).json({ error: "Could not save — the text is too long." });
   try {
     await savePersonInfo(req.user!.companyId, body.data, body.data);
+    return res.json({ success: true });
+  } catch (e) {
+    return handle(res, e);
+  }
+});
+
+/** The month's MIS sheet link and the query form link. */
+misRouter.put("/salary/links", requireAuth, requireMinRole("ADMIN"), async (req, res) => {
+  const link = z.string().max(2000).nullable().optional();
+  const body = z.object({ month: salaryMonth, misLink: link, queryLink: link }).safeParse(req.body);
+  if (!body.success) return res.status(400).json({ error: "The link is too long." });
+  const { month, ...links } = body.data;
+  try {
+    await savePayrollLinks(req.user!.companyId, req.user!.employeeId, month, links);
     return res.json({ success: true });
   } catch (e) {
     return handle(res, e);

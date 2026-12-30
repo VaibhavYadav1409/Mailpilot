@@ -54,7 +54,7 @@ export function PersonPanel({ r, d, save, onHide }: { r: SalaryRow; d: SalaryDat
             <EditCell text value={r.shift} label={`Office time of ${r.name}`} onSave={(v) => info({ shift: v as string | null })} className="w-56" />
           </Line>
           <Line label="Company">
-            <EditCell text value={r.firm} label={`Company of ${r.name}`} onSave={(v) => info({ firm: v as string | null })} className="w-56" />
+            <EditCell text value={r.firm} label={`Company of ${r.name}`} list={[...new Set(d.rows.map((x) => x.firm).filter((x): x is string => !!x))]} onSave={(v) => info({ firm: v as string | null })} className="w-56" />
           </Line>
           <Line label="Other names on the report">
             <EditCell text value={r.aliases} label={`Other names of ${r.name}`} placeholder="comma between names" onSave={(v) => info({ aliases: v as string | null })} className="w-56" />
@@ -83,9 +83,9 @@ export function PersonPanel({ r, d, save, onHide }: { r: SalaryRow; d: SalaryDat
 /** The salary worked out step by step, with this person's own numbers. */
 function Working({ r, d }: { r: SalaryRow; d: SalaryData }) {
   const x = r.result;
-  const n = (v: number, one: string) => `${v} ${one}${v === 1 ? '' : 's'}`;
+  const n = (v: number, one: string) => `${v} ${one}${Math.abs(v) === 1 ? '' : 's'}`;
   const parts: [string, number, string][] = [
-    ['Leave / absent', x.attendanceDays, `${x.notPaid} unpaid − ${x.freeLeave} free leave${x.fromBalance ? ` − ${x.fromBalance} from leave balance` : ''}`],
+    ['Leave', x.attendanceDays, `${x.approved} approved + ${x.absentDays} absent − ${x.freeLeave} concession${x.fromBalance ? ` − ${x.fromBalance} from leave balance` : ''}`],
     ['Weekly off inside leave', r.weeklyOffs, r.weeklyOffDates.map(dayText).join(', ')],
     ['MIS', r.misDays, `${r.misBroughtForward} brought forward + ${n(r.redCircles, 'red circle')}, 5 = 1 day, ${r.misCarryForward} carried forward`],
     ...(['small', 'big'] as const).map((k): [string, number, string] => {
@@ -93,8 +93,10 @@ function Working({ r, d }: { r: SalaryRow; d: SalaryData }) {
       return [`${k === 'small' ? 'Small' : 'Big'} late circles`, c.days, `${c.cf} brought forward + ${c.current} in ${d.circleMonth}${c.adjusted ? ` − ${c.adjusted} early` : ''} − ${c.waived} waived, ${k === 'small' ? 5 : 3} = 1 day, ${c.next} carried forward`];
     }),
     ['Other days', r.otherDays ?? 0, 'typed by you'],
+    ['Hold from last month', r.heldBefore, 'put on hold last month, cut now'],
+    ['Hold', -Math.min(x.allDays, r.holdDays ?? 0), 'not cut now, cut next month'],
   ];
-  const used = parts.filter((p) => p[1] > 0);
+  const used = parts.filter((p) => p[1] !== 0);
   const typed = r.daysCut !== null;
   return (
     <section className="space-y-2">
@@ -109,7 +111,7 @@ function Working({ r, d }: { r: SalaryRow; d: SalaryData }) {
             </tr>
           ))}
           <tr className="border-t border-gray-200 dark:border-gray-700 font-semibold">
-            <td className="pr-6 py-1">Days to cut</td>
+            <td className="pr-6 py-1">Unpaid leave (total days cut)</td>
             <td className="pr-6 text-right tabular-nums">{n(x.daysCut, 'day')}</td>
             <td className="text-xs font-normal text-gray-500">{typed ? `typed by you (automatic: ${x.autoDays})` : used.length ? 'total of the lines above' : 'nothing to cut'}</td>
           </tr>
