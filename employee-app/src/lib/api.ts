@@ -445,7 +445,7 @@ export interface MyCircle {
         evidence?: { lines: string[]; filledLateAt: string | null; deadline: string } | null;
       }
     >;
-    summary: { circles: number; pendingCircles: number; deductionDays: number; untilNextDeduction: number; message: string };
+    summary: { circles: number; broughtForward: number; carryForward: number; pendingCircles: number; deductionDays: number; untilNextDeduction: number; message: string };
   } | null;
 }
 

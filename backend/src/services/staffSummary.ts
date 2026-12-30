@@ -71,11 +71,13 @@ function combine(
             }
           : null,
         mis:
-          m && (m.hasMis || m.summary.circles > 0)
+          m && (m.hasMis || m.summary.circles + m.summary.broughtForward > 0)
             ? {
                 complete: misCodes.filter((c) => c === "NC").length,
                 incomplete: misCodes.filter((c) => c === "IN").length,
                 redCircles: m.summary.circles,
+                broughtForward: m.summary.broughtForward,
+                carryForward: m.summary.carryForward,
                 pendingCircles: m.summary.pendingCircles,
                 deductionDays: m.summary.deductionDays,
                 leaveOrOff: misCodes.filter((c) => c && LEAVE_CODES.includes(c))

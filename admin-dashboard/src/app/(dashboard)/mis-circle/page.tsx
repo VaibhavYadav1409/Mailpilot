@@ -64,7 +64,7 @@ export default function MisCirclePage() {
       <PageHeader
         eyebrow="MIS"
         title="MIS Circle Report"
-        subtitle={`Red circle = MIS not submitted. Every ${CIRCLES_PER_DEDUCTION} red circles in a month = 1 day's salary deducted.`}
+        subtitle={`Red circle = MIS not submitted. Every ${CIRCLES_PER_DEDUCTION} red circles = 1 day's salary deducted; what is left is carried to the next month.`}
         actions={
           <div className="flex items-center gap-2 flex-wrap">
             <div className="flex items-center rounded-lg border border-gray-200 dark:border-gray-800">
@@ -246,13 +246,14 @@ export default function MisCirclePage() {
                     })}
                     <td className={cn('px-2 text-center border-b border-gray-100 dark:border-gray-900 font-bold text-sm', r.summary.circles ? 'text-red-600' : 'text-emerald-600')}>
                       {r.summary.circles}
+                      {r.summary.broughtForward > 0 && <span className="block text-[10px] text-gray-500 font-normal" title="Brought forward from last month">+{r.summary.broughtForward} b/f</span>}
                       {r.summary.pendingCircles > 0 && <span className="text-[10px] text-red-400 font-normal"> +{r.summary.pendingCircles}?</span>}
                     </td>
                     <td className={cn('px-2 text-center border-b border-gray-100 dark:border-gray-900 font-bold text-sm whitespace-nowrap', r.summary.deductionDays ? 'text-red-600' : 'text-gray-400')}>
                       {r.summary.deductionDays ? `${r.summary.deductionDays} day${r.summary.deductionDays === 1 ? '' : 's'}` : '—'}
                     </td>
                     <td className="px-2 py-1.5 border-b border-gray-100 dark:border-gray-900 text-[11.5px] text-gray-600 dark:text-gray-400">
-                      <CircleDots n={r.summary.circles} pending={r.summary.pendingCircles} />
+                      <CircleDots n={r.summary.broughtForward + r.summary.circles} pending={r.summary.pendingCircles} />
                       {r.hasMis ? r.summary.message : 'No MIS file linked — mark this row by hand (click the cells).'}
                     </td>
                   </tr>
@@ -351,7 +352,7 @@ function RulesCard({ data }: { data: CircleMonth }) {
             </ul>
             <p className="text-xs text-gray-500 mt-3">
               Example: CM on 3rd, 7th, 9th, 15th and 21st = 5 red circles = 1 day's salary deducted. 1 to 4 circles = no deduction yet. 9 circles = still 1 day; the 10th makes it
-              2 days.
+              2 days. The 1 to 4 circles left over are carried forward to the next month (from December 2026).
             </p>
             <p className="text-xs text-gray-500 mt-2">
               Click a name to see each of their red circles with the reason. The Excel download (all staff, or one person via the
@@ -487,7 +488,7 @@ function PersonPanel({
         <div className="grid grid-cols-3 gap-3">
           <div className={cn('rounded-xl p-3 text-center', s.circles ? 'bg-red-50 dark:bg-red-500/10' : 'bg-emerald-50 dark:bg-emerald-500/10')}>
             <div className={cn('text-2xl font-bold', s.circles ? 'text-red-600' : 'text-emerald-600')}>{s.circles}</div>
-            <div className="text-xs text-gray-500">red circles{s.pendingCircles ? ` (+${s.pendingCircles} pending)` : ''}</div>
+            <div className="text-xs text-gray-500">red circles this month{s.broughtForward ? ` + ${s.broughtForward} brought forward` : ''}{s.pendingCircles ? ` (+${s.pendingCircles} pending)` : ''}</div>
           </div>
           <div className={cn('rounded-xl p-3 text-center', s.deductionDays ? 'bg-red-600 text-white' : 'bg-gray-50 dark:bg-gray-900')}>
             <div className="text-2xl font-bold">{s.deductionDays}</div>
@@ -501,7 +502,7 @@ function PersonPanel({
 
         <div className="rounded-xl border border-gray-200 dark:border-gray-800 p-4 text-sm space-y-1.5">
           <p>
-            <b>Calculation:</b> {deductionCalculation(s.circles)}
+            <b>Calculation:</b> {deductionCalculation(s.circles, s.broughtForward)}
           </p>
           {triggers.length > 0 && (
             <p>

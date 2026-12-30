@@ -87,7 +87,7 @@ function Working({ r, d }: { r: SalaryRow; d: SalaryData }) {
   const parts: [string, number, string][] = [
     ['Leave / absent', x.attendanceDays, `${x.notPaid} unpaid − ${x.freeLeave} free leave${x.fromBalance ? ` − ${x.fromBalance} from leave balance` : ''}`],
     ['Weekly off inside leave', r.weeklyOffs, r.weeklyOffDates.map(dayText).join(', ')],
-    ['MIS', r.misDays, `${n(r.redCircles, 'red circle')}, 5 = 1 day`],
+    ['MIS', r.misDays, `${r.misBroughtForward} brought forward + ${n(r.redCircles, 'red circle')}, 5 = 1 day, ${r.misCarryForward} carried forward`],
     ...(['small', 'big'] as const).map((k): [string, number, string] => {
       const c = r.circles[k];
       return [`${k === 'small' ? 'Small' : 'Big'} late circles`, c.days, `${c.cf} brought forward + ${c.current} in ${d.circleMonth}${c.adjusted ? ` − ${c.adjusted} early` : ''} − ${c.waived} waived, ${k === 'small' ? 5 : 3} = 1 day, ${c.next} carried forward`];

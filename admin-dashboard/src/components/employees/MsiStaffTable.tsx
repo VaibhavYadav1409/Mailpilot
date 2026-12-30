@@ -210,7 +210,7 @@ export function MsiStaffTable() {
                     MIS · {dayLabels[1] ?? 'Previous working day'}
                     {days[1] && <span className="block normal-case font-normal tracking-normal">{shortDay(days[1])}</span>}
                   </th>
-                  <th className="px-5 py-3.5" title={`Every ${CIRCLES_PER_DEDUCTION} red circles in a month = 1 day's salary deducted`}>
+                  <th className="px-5 py-3.5" title={`Every ${CIRCLES_PER_DEDUCTION} red circles = 1 day's salary deducted`}>
                     Red circles
                     <span className="block normal-case font-normal tracking-normal">this month</span>
                   </th>

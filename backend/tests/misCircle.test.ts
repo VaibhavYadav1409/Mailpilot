@@ -45,6 +45,14 @@ describe("summarize — every 5 red circles = 1 day's salary", () => {
     expect(s.deductionDays).toBe(days);
     expect(s.untilNextDeduction).toBe(next);
   });
+  it("counts the circles brought forward, and carries the rest", () => {
+    expect(c.summarize(7, 0)).toMatchObject({ circles: 7, broughtForward: 0, deductionDays: 1, carryForward: 2 });
+    const s = c.summarize(4, 0, 2);
+    expect(s).toMatchObject({ circles: 4, broughtForward: 2, deductionDays: 1, carryForward: 1, untilNextDeduction: 4 });
+    expect(s.message).toContain("6 red circles (2 brought forward + 4 this month) = 1 day");
+    expect(c.summarize(0, 0, 3)).toMatchObject({ deductionDays: 0, carryForward: 3 });
+    expect(c.deductionCalculation(4, 2)).toMatch(/^2 brought forward \+ 4 this month = 6 red circles ÷ 5 = 1 day/);
+  });
   it("explains a pending circle that would trigger a deduction", () => {
     expect(c.summarize(4, 1).message).toMatch(/1 day will be deducted/);
   });

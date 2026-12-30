@@ -306,7 +306,7 @@ function nudgeEmail(p: { name: string; date: string; deadlineText: string; statu
     intro: `Dear ${first}, your MIS for ${day} is still ${p.status === "MISSING" ? "not filled" : "incomplete"}. Please complete it before ${p.deadlineText}; after that it is recorded as a red circle.`,
     columns: p.blanks.length ? ["Still blank"] : [],
     rows: p.blanks.slice(0, 10).map((b) => [b]),
-    footer: "Every 5 red circles in a month = 1 day's salary. — MIS, Farsight Group",
+    footer: "Every 5 red circles = 1 day's salary; circles left over are carried to the next month. — MIS, Farsight Group",
   });
   return { subject, ...body };
 }
@@ -386,7 +386,7 @@ export async function payrollXlsx(companyId: string, month?: string): Promise<{ 
         { v: r.absent, s: 1 },
       ]),
       [],
-      ["Rule: every 5 red circles in a calendar month = 1 day's salary. HR corrections on the Circle Report are included."],
+      ["Rule: every 5 red circles = 1 day's salary; circles left over are carried to the next month. HR corrections on the Circle Report are included."],
     ],
     colWidths: [28, 13, 22, 15, 15, 17, 10],
     freeze: { row: 3, col: 1 },

@@ -4,6 +4,7 @@ const D = (s: string) => new Date(`${s}T00:00:00.000Z`);
 const state = {
   satOff: false,
   extraSat: false,
+  typed: [] as any[],
   leaves: [] as any[],
   marks: [
     { employeeId: "e1", date: D("2026-10-05"), code: "CM", source: "AUTO", note: null, autoCode: "CM", reason: "Not filled", updatedById: null, evidence: null },
@@ -15,6 +16,8 @@ vi.mock("../src/lib/db", () => ({
   prisma: {
     employee: { findMany: async () => [{ id: "e1", firstName: "Mamta", lastName: "", email: "mamta", misSaturdaysOff: state.satOff, misExtraSaturdayOff: state.extraSat, _count: { misSources: 1 } }] },
     misCircleMark: { findMany: async () => state.marks },
+    salaryEntry: { findMany: async ({ where }: any) => state.typed.filter((t) => t.month === where.month) },
+    salaryPerson: { findMany: async () => [{ id: "p1", employeeId: "e1" }] },
     misHoliday: { findMany: async () => [] },
     misSource: { findMany: async () => [] },
     misLeave: {
@@ -105,5 +108,23 @@ describe("2 Saturdays off a month (2nd Saturday + one more)", () => {
     expect(r.cells["2026-10-03"].code).toBe("CM");
     expect(r.cells["2026-10-24"]).toMatchObject({ code: "SO", source: "MANUAL" });
     state.extraSat = false;
+  });
+});
+
+describe("circles left over are carried to the next month (from December 2026)", () => {
+  const cm = (d: string) => ({ employeeId: "e1", date: D(d), code: "CM", source: "AUTO", note: null, autoCode: "CM", reason: "Not filled", updatedById: null, evidence: null });
+  const at = async (m: string) => (await c.getCircleMonth("co", m, { now: new Date("2027-03-10T08:00:00Z") })).rows[0].summary;
+  it("7 in December = 1 day, 2 carried; 3 in January make it 5 = 1 day", async () => {
+    state.leaves = [];
+    state.marks = ["2026-11-02", "2026-11-03", ...[1, 2, 3, 4, 7, 8, 9].map((d) => `2026-12-0${d}`), "2027-01-04", "2027-01-05", "2027-01-06"].map(cm);
+    expect(await at("2026-11")).toMatchObject({ circles: 2, broughtForward: 0 });
+    expect(await at("2026-12")).toMatchObject({ circles: 7, broughtForward: 0, deductionDays: 1, carryForward: 2 });
+    expect(await at("2027-01")).toMatchObject({ circles: 3, broughtForward: 2, deductionDays: 1, carryForward: 0 });
+  });
+  it("a number typed on the Payroll page counts instead", async () => {
+    state.typed = [{ personId: "p1", month: "2026-12", cfMis: 3 }];
+    expect(await at("2026-12")).toMatchObject({ circles: 7, broughtForward: 3, deductionDays: 2, carryForward: 0 });
+    expect(await at("2027-01")).toMatchObject({ broughtForward: 0, deductionDays: 0, carryForward: 3 });
+    expect(await at("2027-02")).toMatchObject({ circles: 0, broughtForward: 3, carryForward: 3 });
   });
 });

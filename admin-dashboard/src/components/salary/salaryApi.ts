@@ -9,7 +9,7 @@ export interface CircleSum {
 }
 type NumberField =
   | 'salary' | 'nps' | 'advance' | 'paidLeave' | 'freeLeave' | 'fromBalance' | 'otherDays' | 'daysCut'
-  | 'smallCircles' | 'bigCircles' | 'cfSmall' | 'cfBig' | 'adjSmall' | 'adjBig' | 'earlyComing' | 'cfEarly' | 'earlyLeaving' | 'cfLeave';
+  | 'smallCircles' | 'bigCircles' | 'cfMis' | 'cfSmall' | 'cfBig' | 'adjSmall' | 'adjBig' | 'earlyComing' | 'cfEarly' | 'earlyLeaving' | 'cfLeave';
 export type EntryPatch = Partial<Record<NumberField, number | null>> & { note?: string | null };
 
 export interface SalaryRow {
@@ -47,12 +47,14 @@ export interface SalaryRow {
   hasMis: boolean;
   misComplete: number;
   redCircles: number;
+  misBroughtForward: number;
+  misCarryForward: number;
   misNotChecked: number;
   circles: { small: CircleSum; big: CircleSum; early: { cf: number; current: number; next: number } };
   /** Leave balance; null = nothing known. */
   leave: { open: number; available: number; auto: number; used: number; earned: number; close: number } | null;
   earlyLeaving: number | null;
-  typed: Record<'cfSmall' | 'cfBig' | 'smallCircles' | 'bigCircles' | 'adjSmall' | 'adjBig' | 'earlyComing' | 'cfEarly' | 'cfLeave' | 'fromBalance' | 'advance', number | null>;
+  typed: Record<'cfMis' | 'cfSmall' | 'cfBig' | 'smallCircles' | 'bigCircles' | 'adjSmall' | 'adjBig' | 'earlyComing' | 'cfEarly' | 'cfLeave' | 'fromBalance' | 'advance', number | null>;
   advanceLedger: { amount: number; start: string | null; open: number; planned: number; deduct: number; left: number; items: { id: string; amount: number; monthly: number; startMonth: string; department: string | null; approvedBy: string | null; note: string | null }[] };
   note: string | null;
   result: { leaveDays: number; paidLeave: number; notPaid: number; freeLeave: number; fromBalance: number; attendanceDays: number; autoDays: number; daysCut: number; cutAmount: number | null; net: number | null };

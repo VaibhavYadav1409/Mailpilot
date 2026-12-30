@@ -807,6 +807,7 @@ model SalaryEntry {
   bigCircles  Float?
   cfSmall     Float?
   cfBig       Float?
+  cfMis       Float?   // MIS red circles
   adjSmall    Float?   // small circles removed for coming early (approved)
   adjBig      Float?
   earlyComing Float?   // EC on the circle sheet

@@ -23,7 +23,7 @@ import { PageHeader } from '@/components/layout/PageHeader';
 import { StatCard } from '@/components/dashboard/StatCard';
 import { cn } from '@/utils/cn';
 import Link from 'next/link';
-import { CIRCLES_PER_DEDUCTION, useCircleMonth, type CircleSummary } from '@/components/mis/circleApi';
+import { useCircleMonth, type CircleSummary } from '@/components/mis/circleApi';
 import {
   BlankList,
   FileSaved,
@@ -609,7 +609,7 @@ function PersonRow({
               className={cn('text-[11px] font-medium hover:underline', circle.deductionDays ? 'text-red-600' : 'text-gray-500')}
             >
               {circle.circles} red circle{circle.circles === 1 ? '' : 's'} this month
-              {circle.deductionDays ? ` · ${circle.deductionDays} day salary cut` : ` · ${CIRCLES_PER_DEDUCTION - (circle.circles % CIRCLES_PER_DEDUCTION)} more = 1 day cut`}
+              {circle.deductionDays ? ` · ${circle.deductionDays} day salary cut` : ` · ${circle.untilNextDeduction} more = 1 day cut`}
             </Link>
           )}
           {row.report && (

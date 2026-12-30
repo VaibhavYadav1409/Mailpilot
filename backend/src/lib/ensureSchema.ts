@@ -403,6 +403,7 @@ const STATEMENTS: { migration: string; sql: string }[] = [
   CONSTRAINT "SalaryAdvance_pkey" PRIMARY KEY ("id")
 )` },
   { migration: "20261229120000_payroll_rules", sql: `CREATE INDEX IF NOT EXISTS "SalaryAdvance_companyId_personId_idx" ON "SalaryAdvance"("companyId", "personId")` },
+  { migration: "20261230120000_mis_carry_forward", sql: `ALTER TABLE "SalaryEntry" ADD COLUMN IF NOT EXISTS "cfMis" DOUBLE PRECISION` },
 ];
 
 export async function ensureSchema(): Promise<void> {

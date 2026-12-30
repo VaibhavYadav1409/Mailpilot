@@ -16,7 +16,7 @@ const GROUPS: [string, number, string][] = [
   ['ADVANCE', 3, 'bg-violet-50 text-violet-800 dark:bg-violet-950/40 dark:text-violet-300'],
   ['SALARY', 2, 'bg-gray-100 text-gray-700 dark:bg-gray-800 dark:text-gray-300'],
   ['DAYS', 5, 'bg-emerald-50 text-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-300'],
-  ['MIS', 3, 'bg-blue-50 text-blue-800 dark:bg-blue-950/40 dark:text-blue-300'],
+  ['MIS', 5, 'bg-blue-50 text-blue-800 dark:bg-blue-950/40 dark:text-blue-300'],
   ['SMALL LATE CIRCLES', 4, 'bg-amber-50 text-amber-800 dark:bg-amber-950/40 dark:text-amber-300'],
   ['BIG LATE CIRCLES', 4, 'bg-orange-50 text-orange-800 dark:bg-orange-950/40 dark:text-orange-300'],
   ['LEAVE / ABSENT', 4, 'bg-rose-50 text-rose-800 dark:bg-rose-950/40 dark:text-rose-300'],
@@ -44,7 +44,7 @@ export default function PayrollPage() {
 
   const q = useQuery({ queryKey: ['salary', month], enabled: !!month, queryFn: async () => (await api.get<SalaryData>('/mis/salary', { params: { month } })).data });
   const d = q.data;
-  const refresh = () => qc.invalidateQueries({ queryKey: ['salary'] });
+  const refresh = () => Promise.all(['salary', 'mis-circle'].map((k) => qc.invalidateQueries({ queryKey: [k] })));
 
   const put = async (r: SalaryRow, url: string, body: object) => {
     setSaveError(null);
@@ -187,7 +187,9 @@ export default function PayrollPage() {
                       ['Unpaid leave', 'text-center'],
                       ['Approved', cn('text-center', EDGE)],
                       ['Not approved (red)', 'text-center'],
+                      ['Brought fwd', 'text-right'],
                       ['Cut', 'text-center'],
+                      ['Carry fwd', 'text-center'],
                       ['Brought fwd', cn('text-right', EDGE)],
                       [d.circleMonth, 'text-right'],
                       ['Cut', 'text-center'],
@@ -268,7 +270,13 @@ export default function PayrollPage() {
                           {r.offMis ? <span className="text-xs text-gray-400">off MIS</span> : r.hasMis ? r.misComplete : ''}
                         </td>
                         <td className="px-2 text-center">{r.offMis ? '' : r.redCircles || ''}</td>
+                        <td className="px-2 text-right">
+                          {r.hasMis && !r.offMis && (
+                            <EditCell value={r.typed.cfMis} auto={r.misBroughtForward} label={`MIS red circles brought forward for ${r.name}`} onSave={(v) => save(r, { cfMis: num(v) })} className="w-12" />
+                          )}
+                        </td>
                         <td className="px-2 text-center">{cut(r.misDays)}</td>
+                        <td className="px-2 text-center">{r.misCarryForward || ''}</td>
 
                         {(['small', 'big'] as const).map((s) => {
                           const c = r.circles[s];

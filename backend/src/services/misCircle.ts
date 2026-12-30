@@ -4,7 +4,7 @@
  * cell. A RED CIRCLE (CM) means the MIS for that day was not submitted.
  *
  *   Every 5 red circles in a calendar month = 1 day's salary deducted (3 until 28 Oct 2026).
- *   They don't need to be consecutive. The count starts again each month.
+ *   They don't need to be consecutive. From December 2026 the circles left over are carried to the next month.
  *
  * Cells fill themselves from the MIS check (CM / NC / IN) and the working
  * calendar (Sundays, the 2nd Saturday, NSE trading holidays and company
@@ -31,9 +31,12 @@ import {
   type CircleEvidence,
 } from "./misEvidence";
 import { addDays, dateColumnValue } from "./msiService";
+import { previousMonth } from "./payrollRules";
 
 /** How many red circles cost one day's salary. */
 export const CIRCLES_PER_DEDUCTION = 5;
+/** Circles left over at the end of this month are the first ones carried forward. */
+export const CARRY_FROM = "2026-12";
 
 export type CircleTone = "red" | "green" | "amber" | "grey" | "blue" | "purple";
 
@@ -168,7 +171,12 @@ export function reasonFromDay(day: Pick<MisEmployeeDay, "sources">, date: string
 // ---------------------------------------------------------------------------
 
 export interface CircleSummary {
+  /** Red circles of this month. */
   circles: number;
+  /** Left over from last month; counted before this month's. */
+  broughtForward: number;
+  /** Left over after this month's deduction. */
+  carryForward: number;
   /** Red circles on the last working day, which can still be fixed before the deadline. */
   pendingCircles: number;
   deductionDays: number;
@@ -177,21 +185,24 @@ export interface CircleSummary {
   message: string;
 }
 
-export function summarize(finalCircles: number, pendingCircles = 0): CircleSummary {
-  const deductionDays = Math.floor(finalCircles / CIRCLES_PER_DEDUCTION);
-  const untilNext = CIRCLES_PER_DEDUCTION - (finalCircles % CIRCLES_PER_DEDUCTION);
+export function summarize(finalCircles: number, pendingCircles = 0, broughtForward = 0): CircleSummary {
+  const total = broughtForward + finalCircles;
+  const deductionDays = Math.floor(total / CIRCLES_PER_DEDUCTION);
+  const carryForward = total % CIRCLES_PER_DEDUCTION;
+  const untilNext = CIRCLES_PER_DEDUCTION - carryForward;
+  const sum = `${total} red circle${total === 1 ? "" : "s"}${broughtForward ? ` (${broughtForward} brought forward + ${finalCircles} this month)` : ""}`;
   const day = (n: number) => `${n} day${n === 1 ? "" : "s"}`;
   let message: string;
-  if (finalCircles === 0) message = "No red circles this month.";
+  if (total === 0) message = "No red circles this month.";
   else if (deductionDays === 0)
-    message = `${finalCircles} red circle${finalCircles === 1 ? "" : "s"} — ${untilNext} more = 1 day's salary deducted.`;
+    message = `${sum} — ${untilNext} more = 1 day's salary deducted.`;
   else
-    message = `${finalCircles} red circles = ${day(deductionDays)}' salary deducted. ${untilNext} more = ${day(deductionDays + 1)}.`;
+    message = `${sum} = ${day(deductionDays)}' salary deducted. ${untilNext} more = ${day(deductionDays + 1)}.`;
   if (pendingCircles > 0) {
-    const after = Math.floor((finalCircles + pendingCircles) / CIRCLES_PER_DEDUCTION);
+    const after = Math.floor((total + pendingCircles) / CIRCLES_PER_DEDUCTION);
     message += ` The last working day's MIS is still missing — if it isn't filled by the deadline (${deadlineClock()} on the next working day) it becomes a red circle${after > deductionDays ? ` and ${day(after)} will be deducted` : ""}.`;
   }
-  return { circles: finalCircles, pendingCircles, deductionDays, untilNextDeduction: untilNext, message };
+  return { circles: finalCircles, broughtForward, carryForward, pendingCircles, deductionDays, untilNextDeduction: untilNext, message };
 }
 
 // ---------------------------------------------------------------------------
@@ -339,8 +350,8 @@ export interface CircleMonth {
 export function circleRules(): string[] {
   return [
     `A red circle (CM) means the day's MIS was not done by the deadline: no column for the day, nothing filled, a day copied from an earlier day, or less than 80% of its boxes filled (e.g. 39 of 50). Every box in the day's column counts; 80% or more (40 of 50) is submitted.`,
-    `Every ${CIRCLES_PER_DEDUCTION} red circles in a calendar month = 1 day's salary deducted. They do not need to be on consecutive days. ${CIRCLES_PER_DEDUCTION * 2} circles = 2 days, ${CIRCLES_PER_DEDUCTION * 3} = 3 days, and so on.`,
-    `The count starts again from zero on the 1st of every month.`,
+    `Every ${CIRCLES_PER_DEDUCTION} red circles = 1 day's salary deducted. They do not need to be on consecutive days. ${CIRCLES_PER_DEDUCTION * 2} circles = 2 days, ${CIRCLES_PER_DEDUCTION * 3} = 3 days, and so on.`,
+    `Carry forward: red circles left over after the deduction (1 to ${CIRCLES_PER_DEDUCTION - 1}) are added to the next month's count, starting with those of December 2026.`,
     `MIS is needed only on working days. Sundays, the 2nd Saturday, stock market (NSE) trading holidays and company holidays are off: no MIS is needed and they are never red circles.`,
     `Staff get until ${deadlineClock()} on the next working day to fill a day's MIS (the deadline). Until then the last working day is shown as "pending" and can still turn green. At the deadline the result is locked: filling it later is recorded as "filled late" but the red circle stays.`,
     `For every red circle MailPilot keeps the evidence: the deadline, what the file showed at the deadline, when MailPilot read it, and when the employee last saved the Excel file (time and name, from OneDrive/SharePoint).`,
@@ -365,6 +376,25 @@ export function validMonth(month: string | undefined, now = new Date()): string 
  * The whole month for a company (or one person): who is on the sheet, every
  * cell, and each person's circles and salary deduction.
  */
+/** Red circles each person brings into `month`: what HR typed on the Payroll page, or what the month before left over. */
+async function broughtInto(companyId: string, month: string, opts: { employeeId?: string; now: Date }): Promise<Map<string, number>> {
+  const out = new Map<string, number>();
+  if (month < CARRY_FROM) return out;
+  if (month > CARRY_FROM) {
+    // Worked out again from the marks each time, so a correction in an old month counts.
+    // ponytail: one step per month since CARRY_FROM; store closed months if this gets slow.
+    const before = await getCircleMonth(companyId, previousMonth(month), opts);
+    for (const r of before.rows) out.set(r.employeeId, r.summary.carryForward);
+  }
+  const typed = await prisma.salaryEntry.findMany({ where: { companyId, month, cfMis: { not: null } }, select: { personId: true, cfMis: true } });
+  if (typed.length) {
+    const people = await prisma.salaryPerson.findMany({ where: { companyId, id: { in: typed.map((t) => t.personId) } }, select: { id: true, employeeId: true } });
+    const idOf = new Map(people.map((p) => [p.id, p.employeeId]));
+    for (const t of typed) if (idOf.get(t.personId)) out.set(idOf.get(t.personId)!, Math.floor(t.cfMis!));
+  }
+  return out;
+}
+
 export async function getCircleMonth(
   companyId: string,
   monthParam?: string,
@@ -427,6 +457,7 @@ export async function getCircleMonth(
     }
   }
 
+  const brought = await broughtInto(companyId, month, { employeeId: opts.employeeId, now });
   const AUTO_BY = "MIS check (automatic)";
   const rows: CircleRow[] = employees.map((e) => {
     const pcal = forPerson(cal, e); // e.g. every Saturday off for this person
@@ -495,7 +526,7 @@ export async function getCircleMonth(
       username: e.email.toUpperCase(),
       hasMis: e._count.misSources > 0,
       cells,
-      summary: summarize(finalCircles, pendingCircles),
+      summary: summarize(finalCircles, pendingCircles, brought.get(e.id) ?? 0),
     };
   });
 
@@ -626,7 +657,7 @@ export function ordinal(n: number): string {
 
 export interface RedCircleEntry {
   date: string;
-  /** 1st, 2nd, … red circle of the month (null while pending). */
+  /** 1st, 2nd, … red circle, counting on from those brought forward (null while pending). */
   number: number | null;
   pending: boolean;
   /** Whether this circle caused a day's salary to be deducted. */
@@ -638,9 +669,9 @@ export interface RedCircleEntry {
 }
 
 /** Every red circle of a person's month, in date order, with what each one did. */
-export function redCircleEntries(row: Pick<CircleRow, "cells">, dates: string[]): RedCircleEntry[] {
+export function redCircleEntries(row: Pick<CircleRow, "cells"> & Partial<Pick<CircleRow, "summary">>, dates: string[]): RedCircleEntry[] {
   const out: RedCircleEntry[] = [];
-  let n = 0;
+  let n = row.summary?.broughtForward ?? 0;
   for (const date of dates) {
     const c = row.cells[date];
     if (!c || !isCircleCode(c.code)) continue;
@@ -676,11 +707,12 @@ export function redCircleEntries(row: Pick<CircleRow, "cells">, dates: string[])
 }
 
 /** The sum written out: "12 red circles ÷ 5 = 2 days (2 left over)". */
-export function deductionCalculation(circles: number): string {
+export function deductionCalculation(thisMonth: number, broughtForward = 0): string {
+  const circles = broughtForward + thisMonth;
   const days = Math.floor(circles / CIRCLES_PER_DEDUCTION);
   const rest = circles % CIRCLES_PER_DEDUCTION;
   if (circles === 0) return "0 red circles → 0 days.";
-  const head = `${circles} red circle${circles === 1 ? "" : "s"} ÷ ${CIRCLES_PER_DEDUCTION} = ${days} day${days === 1 ? "" : "s"}`;
+  const head = `${broughtForward ? `${broughtForward} brought forward + ${thisMonth} this month = ` : ""}${circles} red circle${circles === 1 ? "" : "s"} ÷ ${CIRCLES_PER_DEDUCTION} = ${days} day${days === 1 ? "" : "s"}`;
   if (days === 0) return `${head} — a deduction starts only at the ${ordinal(CIRCLES_PER_DEDUCTION)} red circle.`;
   return `${head}${rest ? ` (${rest} circle${rest === 1 ? "" : "s"} left over, counting towards the next day)` : ""}.`;
 }
@@ -766,7 +798,7 @@ export function circleBook(data: CircleMonth, opts: { generatedAt?: Date; person
 
   const gen = opts.generatedAt ?? new Date();
   const genText = `Generated by MailPilot on ${gen.toLocaleString("en-GB", { timeZone: "Asia/Kolkata", day: "2-digit", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" })} IST`;
-  const ruleLine = `Rule: every ${CIRCLES_PER_DEDUCTION} red circles (CM) in the month = 1 day's salary deducted (not necessarily on consecutive days). The count starts again on the 1st.`;
+  const ruleLine = `Rule: every ${CIRCLES_PER_DEDUCTION} red circles (CM) = 1 day's salary deducted (not necessarily on consecutive days). From December 2026 the circles left over are carried forward to the next month.`;
   const statusRow: Row = [{ v: data.status.text, s: data.status.final ? statusFinal : statusOpen }];
   const workDates = data.days.map((d) => d.date);
   const entriesOf = new Map(data.rows.map((r) => [r.employeeId, redCircleEntries(r, workDates)]));
@@ -815,7 +847,7 @@ export function circleBook(data: CircleMonth, opts: { generatedAt?: Date; person
         { v: r.username, s: plain },
         { v: s.circles, s: s.circles ? bad : good },
         { v: s.deductionDays, s: s.deductionDays ? badBig : good },
-        { v: deductionCalculation(s.circles), s: s.deductionDays ? badText : text },
+        { v: deductionCalculation(s.circles, s.broughtForward), s: s.deductionDays ? badText : text },
         { v: deductionTriggers(final), s: s.deductionDays ? badText : text },
         { v: final.map((e) => dmy(e.date)).join(", ") || "—", s: text },
         { v: s.pendingCircles ? `Yes — ${entries.filter((e) => e.pending).map((e) => dmy(e.date)).join(", ")}` : "No", s: s.pendingCircles ? bad : plain },

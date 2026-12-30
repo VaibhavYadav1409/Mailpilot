@@ -266,14 +266,14 @@ function CircleCard({ data }: { data: MyCircle }) {
   const dmy = (d: string) => d.split("-").reverse().join("-");
   const ord = (n: number) => `${n}${n % 100 >= 11 && n % 100 <= 13 ? "th" : ["th", "st", "nd", "rd"][n % 10] ?? "th"}`;
   // Every red circle in date order, numbered like the Excel sheet.
-  let n = 0;
+  let n = s.broughtForward;
   const circles = data.days
     .filter((d) => isCircle.has(row.cells[d.date]?.code ?? ""))
     .map((d) => {
       const c = row.cells[d.date];
       if (c.pending) return { date: d.date, number: null as number | null, triggers: false, reason: c.reason, note: c.note, evidence: c.evidence ?? null };
       n++;
-      return { date: d.date, number: n, triggers: n % 3 === 0, reason: c.reason, note: c.note, evidence: c.evidence ?? null };
+      return { date: d.date, number: n, triggers: n % 5 === 0, reason: c.reason, note: c.note, evidence: c.evidence ?? null };
     });
   const download = async () => {
     setDownloading(true);
@@ -291,6 +291,7 @@ function CircleCard({ data }: { data: MyCircle }) {
         <p className="font-semibold">Red circles this month</p>
         <p className="text-sm">
           <span className={`text-2xl font-bold ${s.circles ? "text-red-600" : "text-green-600"}`}>{s.circles}</span>
+          {s.broughtForward > 0 && <span className="text-muted-foreground"> + {s.broughtForward} brought forward</span>}
           {s.pendingCircles > 0 && <span className="text-red-500"> (+{s.pendingCircles} pending)</span>}
         </p>
         <p className={`text-sm font-medium ${s.deductionDays ? "text-red-700" : "text-muted-foreground"}`}>
@@ -327,7 +328,7 @@ function CircleCard({ data }: { data: MyCircle }) {
             {circles.map((c) => (
               <li key={c.date} className={`text-xs rounded-md border px-2.5 py-1.5 ${c.triggers ? "border-red-300 bg-red-100/60" : c.number === null ? "border-dashed border-red-300" : ""}`}>
                 <b>{c.number === null ? "Pending" : `${ord(c.number)} circle`}</b> · {dmy(c.date)}
-                {c.triggers && <span className="text-red-700 font-semibold"> → {ord(c.number! / 3)} day's salary deducted</span>}
+                {c.triggers && <span className="text-red-700 font-semibold"> → {ord(c.number! / 5)} day's salary deducted</span>}
                 {c.number === null && <span className="text-red-600"> — fill this day's MIS before the deadline and it won't count</span>}
                 {c.reason && <span className="block text-muted-foreground mt-0.5">Why: {c.reason}</span>}
                 {c.note && <span className="block text-muted-foreground">Note: {c.note}</span>}
@@ -342,8 +343,8 @@ function CircleCard({ data }: { data: MyCircle }) {
         </div>
       )}
       <p className="text-xs text-muted-foreground">
-        CM = red circle (MIS not filled by the deadline — 12:00 PM on the next working day). Every 5 red circles in a month = 1 day's salary
-        deducted — they don't need to be in a row; 1 to 4 circles means no deduction yet. The count restarts on the 1st. Leave, on duty, Sundays,
+        CM = red circle (MIS not filled by the deadline — 12:00 PM on the next working day). Every 5 red circles = 1 day's salary
+        deducted — they don't need to be in a row; 1 to 4 circles means no deduction yet. Circles left over are carried to the next month. Leave, on duty, Sundays,
         2nd Saturdays and holidays never count. Filling after the deadline is recorded as "filled late" and the circle stays.
       </p>
     </Card>

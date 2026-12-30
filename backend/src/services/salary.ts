@@ -120,11 +120,13 @@ async function salaryData(companyId: string, monthParam?: string, now = new Date
       hasMis: !!s?.mis,
       misComplete: s?.mis?.complete ?? 0,
       redCircles: s?.mis?.redCircles ?? 0,
+      misBroughtForward: s?.mis?.broughtForward ?? 0,
+      misCarryForward: s?.mis?.carryForward ?? 0,
       misNotChecked: s?.mis?.notChecked ?? 0,
       circles,
       leave,
       earlyLeaving: e?.earlyLeaving ?? null,
-      typed: { cfSmall: e?.cfSmall ?? null, cfBig: e?.cfBig ?? null, smallCircles: e?.smallCircles ?? null, bigCircles: e?.bigCircles ?? null, adjSmall: e?.adjSmall ?? null, adjBig: e?.adjBig ?? null, earlyComing: e?.earlyComing ?? null, cfEarly: e?.cfEarly ?? null, cfLeave: e?.cfLeave ?? null, fromBalance: e?.fromBalance ?? null, advance: e?.advance ?? null },
+      typed: { cfMis: e?.cfMis ?? null, cfSmall: e?.cfSmall ?? null, cfBig: e?.cfBig ?? null, smallCircles: e?.smallCircles ?? null, bigCircles: e?.bigCircles ?? null, adjSmall: e?.adjSmall ?? null, adjBig: e?.adjBig ?? null, earlyComing: e?.earlyComing ?? null, cfEarly: e?.cfEarly ?? null, cfLeave: e?.cfLeave ?? null, fromBalance: e?.fromBalance ?? null, advance: e?.advance ?? null },
       advanceLedger: { ...advance, items: myAdvances.map((x) => ({ id: x.id, amount: x.amount, monthly: x.monthly, startMonth: x.startMonth, department: x.department, approvedBy: x.approvedBy, note: x.note })) },
       note: e?.note ?? null,
       result: computeSalary(input),
@@ -206,7 +208,7 @@ export interface PersonKey {
   personId?: string | null;
   employeeId?: string | null;
 }
-export const NUMBER_FIELDS = ["salary", "nps", "advance", "paidLeave", "freeLeave", "fromBalance", "otherDays", "daysCut", "smallCircles", "bigCircles", "cfSmall", "cfBig", "adjSmall", "adjBig", "earlyComing", "cfEarly", "earlyLeaving", "cfLeave"] as const;
+export const NUMBER_FIELDS = ["salary", "nps", "advance", "paidLeave", "freeLeave", "fromBalance", "otherDays", "daysCut", "smallCircles", "bigCircles", "cfMis", "cfSmall", "cfBig", "adjSmall", "adjBig", "earlyComing", "cfEarly", "earlyLeaving", "cfLeave"] as const;
 export type EntryPatch = Partial<Record<(typeof NUMBER_FIELDS)[number], number | null>> & { note?: string | null };
 
 /** The salary-list record for a person (made the first time an employee is edited). */
@@ -606,7 +608,9 @@ export function salaryBook(s: Awaited<ReturnType<typeof getSalaryMonth>>): XlsxB
     ["Unpaid leave", 9, 2, (r) => r.result.notPaid, sum((r) => r.result.notPaid)],
     ["MIS approved", 9, 2, (r) => (r.offMis ? "Off MIS" : r.misComplete)],
     ["MIS not approved (red)", 11, 2, (r) => r.redCircles, sum((r) => r.redCircles)],
+    ["MIS brought forward", 10, 2, (r) => r.misBroughtForward, sum((r) => r.misBroughtForward)],
     ["MIS cut", 8, 2, (r) => r.misDays, sum((r) => r.misDays)],
+    ["MIS carry forward", 10, 2, (r) => r.misCarryForward, sum((r) => r.misCarryForward)],
     ...(["small", "big"] as const).flatMap((k): [string, number, number, (r: Row) => string | number, (number | string)?][] => {
       const t = k === "small" ? "Small" : "Big";
       return [

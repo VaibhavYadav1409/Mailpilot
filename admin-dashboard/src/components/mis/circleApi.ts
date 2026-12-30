@@ -61,6 +61,8 @@ export interface CircleEvidence {
 
 export interface CircleSummary {
   circles: number;
+  broughtForward: number;
+  carryForward: number;
   pendingCircles: number;
   deductionDays: number;
   untilNextDeduction: number;
@@ -144,7 +146,7 @@ export interface RedCircleEntry {
 export function redCircleEntries(row: CircleRow, data: CircleMonth): RedCircleEntry[] {
   const isCircle = new Set(data.codes.filter((c) => c.isCircle).map((c) => c.code));
   const out: RedCircleEntry[] = [];
-  let n = 0;
+  let n = row.summary.broughtForward;
   for (const d of data.days) {
     const c = row.cells[d.date];
     if (!c?.code || !isCircle.has(c.code)) continue;
@@ -179,11 +181,12 @@ export function redCircleEntries(row: CircleRow, data: CircleMonth): RedCircleEn
 }
 
 /** "12 red circles ÷ 5 = 2 days (2 left over …)" */
-export function deductionCalculation(circles: number) {
+export function deductionCalculation(thisMonth: number, broughtForward: number) {
+  const circles = broughtForward + thisMonth;
   const days = Math.floor(circles / CIRCLES_PER_DEDUCTION);
   const rest = circles % CIRCLES_PER_DEDUCTION;
   if (circles === 0) return '0 red circles → 0 days.';
-  const head = `${circles} red circle${circles === 1 ? '' : 's'} ÷ ${CIRCLES_PER_DEDUCTION} = ${days} day${days === 1 ? '' : 's'}`;
+  const head = `${broughtForward ? `${broughtForward} brought forward + ${thisMonth} this month = ` : ''}${circles} red circle${circles === 1 ? '' : 's'} ÷ ${CIRCLES_PER_DEDUCTION} = ${days} day${days === 1 ? '' : 's'}`;
   if (days === 0) return `${head} — a deduction starts only at the ${ordinal(CIRCLES_PER_DEDUCTION)} red circle.`;
   return `${head}${rest ? ` (${rest} circle${rest === 1 ? '' : 's'} left over, counting towards the next day)` : ''}.`;
 }
