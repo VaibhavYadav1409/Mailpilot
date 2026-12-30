@@ -8,11 +8,11 @@
 import { prisma } from "../lib/db";
 import { buildWorkbook, mergeBooks, type XlsxBook } from "../lib/xlsx";
 import { readXlsx, XlsxError } from "../lib/xlsxRead";
-import { attendanceBook } from "./attendance";
+import { attendanceBook, getAttendanceMonth } from "./attendance";
 import { circleBook } from "./misCircle";
 import { editDistance, matchPersonByName } from "./misEmail";
 import { OUTSIDE } from "./misLeave";
-import { advanceFor, circlesFor, computeSalary, daysInMonth, PAYROLL_RULES, payrollColumns, previousMonth, r2, type SalaryInput } from "./payrollRules";
+import { advanceFor, circlesFor, computeSalary, daysInMonth, leaveBalanceFor, leaveStart, nextMonth, PAYROLL_RULES, payrollColumns, previousMonth, r2, type LeaveDays, type SalaryInput } from "./payrollRules";
 import { staffSummaryData } from "./staffSummary";
 
 export class SalaryError extends Error {
@@ -52,6 +52,15 @@ async function salaryData(companyId: string, monthParam?: string, now = new Date
   const exempt = new Set(offMis.map((e) => e.id));
   const entriesOf = new Map<string, typeof entries>();
   for (const e of entries) entriesOf.set(e.personId, [...(entriesOf.get(e.personId) ?? []), e]);
+  // The leave balance follows from the months before: their attendance is read again, so a late correction counts.
+  const attOf = new Map([[month, att as Pick<typeof att, "rows" | "outside">]]);
+  const first = [leaveStart([], month), ...people.map((p) => leaveStart(entriesOf.get(p.id) ?? [], month))].sort()[0];
+  const before: string[] = [];
+  for (let m = first; m < month; m = nextMonth(m)) before.push(m);
+  for (let i = 0; i < before.length; i += 3) await Promise.all(before.slice(i, i + 3).map(async (m) => attOf.set(m, await getAttendanceMonth(companyId, m, now))));
+  const daysOf = new Map<string, LeaveDays>();
+  for (const [m, a] of attOf)
+    for (const { employeeId, summary: x } of [...a.rows, ...a.outside]) daysOf.set(`${employeeId}|${m}`, { present: x.present, paidAuto: x.plannedLeave, unpaidLeave: x.unplannedLeave, absent: x.absent, halfDays: x.halfDay });
   const personOf = new Map(people.filter((p) => p.employeeId).map((p) => [p.employeeId!, p]));
   const attBy = new Map([...att.rows, ...att.outside].map((r) => [r.employeeId, r]));
   const misBy = new Map(mis.rows.map((r) => [r.employeeId, r]));
@@ -68,6 +77,8 @@ async function salaryData(companyId: string, monthParam?: string, now = new Date
     const circles = circlesFor(mine, month);
     const myAdvances = person ? advances.filter((x) => x.personId === person.id) : [];
     const advance = advanceFor(myAdvances, mine, month);
+    const attKey = employeeId ?? `${OUTSIDE}${person?.id}`;
+    const leave = leaveBalanceFor(mine, (x) => (person?.contract ? null : (daysOf.get(`${attKey}|${x}`) ?? null)), month);
     const input: SalaryInput = {
       salary: last("salary"),
       monthDays,
@@ -81,7 +92,7 @@ async function salaryData(companyId: string, monthParam?: string, now = new Date
       bigDays: circles.big.days,
       paidLeave: e?.paidLeave ?? null,
       freeLeave: e?.freeLeave ?? null,
-      fromBalance: e?.fromBalance ?? null,
+      fromBalance: e?.fromBalance ?? leave?.auto ?? null,
       otherDays: e?.otherDays ?? null,
       daysCut: e?.daysCut ?? null,
       nps: last("nps"),
@@ -111,8 +122,9 @@ async function salaryData(companyId: string, monthParam?: string, now = new Date
       redCircles: s?.mis?.redCircles ?? 0,
       misNotChecked: s?.mis?.notChecked ?? 0,
       circles,
+      leave,
       earlyLeaving: e?.earlyLeaving ?? null,
-      typed: { cfSmall: e?.cfSmall ?? null, cfBig: e?.cfBig ?? null, smallCircles: e?.smallCircles ?? null, bigCircles: e?.bigCircles ?? null, adjSmall: e?.adjSmall ?? null, adjBig: e?.adjBig ?? null, earlyComing: e?.earlyComing ?? null, cfEarly: e?.cfEarly ?? null, cfLeave: e?.cfLeave ?? null, advance: e?.advance ?? null },
+      typed: { cfSmall: e?.cfSmall ?? null, cfBig: e?.cfBig ?? null, smallCircles: e?.smallCircles ?? null, bigCircles: e?.bigCircles ?? null, adjSmall: e?.adjSmall ?? null, adjBig: e?.adjBig ?? null, earlyComing: e?.earlyComing ?? null, cfEarly: e?.cfEarly ?? null, cfLeave: e?.cfLeave ?? null, fromBalance: e?.fromBalance ?? null, advance: e?.advance ?? null },
       advanceLedger: { ...advance, items: myAdvances.map((x) => ({ id: x.id, amount: x.amount, monthly: x.monthly, startMonth: x.startMonth, department: x.department, approvedBy: x.approvedBy, note: x.note })) },
       note: e?.note ?? null,
       result: computeSalary(input),
@@ -614,10 +626,13 @@ export function salaryBook(s: Awaited<ReturnType<typeof getSalaryMonth>>): XlsxB
     ["Late", 6, 2, (r) => r.late],
     ["WFH", 6, 2, (r) => r.wfh],
     ["Free leave", 8, 2, (r) => r.result.freeLeave, sum((r) => r.result.freeLeave)],
-    ["From leave balance", 10, 2, (r) => r.result.fromBalance, sum((r) => r.result.fromBalance)],
-    ["Leave balance left", 10, 2, (r) => v(r.circles.leaveBalance.next)],
     ["Leave / absent cut", 10, 2, (r) => r.result.attendanceDays, sum((r) => r.result.attendanceDays)],
     ["Weekly off cut", 9, 2, (r) => r.weeklyOffs, sum((r) => r.weeklyOffs)],
+    ["Leave balance: opening", 10, 2, (r) => v(r.leave?.open ?? null)],
+    ["Leave balance: available", 10, 2, (r) => v(r.leave?.available ?? null)],
+    ["Leave balance: used", 10, 2, (r) => r.result.fromBalance, sum((r) => r.result.fromBalance)],
+    ["Leave balance: earned", 10, 2, (r) => v(r.leave?.earned ?? null), sum((r) => r.leave?.earned ?? 0)],
+    ["Leave balance: closing", 10, 3, (r) => v(r.leave?.close ?? null), sum((r) => r.leave?.close ?? 0)],
     ["Other days", 9, 2, (r) => r.otherDays ?? 0, sum((r) => r.otherDays)],
     ["Note", 44, 8, (r) => [r.daysCut !== null ? `Days cut typed by HR (automatic: ${r.result.autoDays})` : null, r.note].filter(Boolean).join(" · ")],
     [`One day's salary (÷ ${s.dayDivisor})`, 11, 5, (r) => v(r.dayRate)],

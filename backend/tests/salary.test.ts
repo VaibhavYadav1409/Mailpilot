@@ -5,6 +5,7 @@ const db = vi.hoisted(() => ({
   entries: [] as any[],
   advances: [] as any[],
   offMis: [] as any[],
+  month: "2026-12",
 }));
 vi.mock("../src/lib/db", () => ({
   prisma: {
@@ -17,6 +18,10 @@ vi.mock("../src/lib/db", () => ({
   },
 }));
 let leaveRows: any[] = [];
+vi.mock("../src/services/attendance", async (real) => ({
+  ...(await real<typeof import("../src/services/attendance")>()),
+  getAttendanceMonth: vi.fn(async () => ({ rows: [{ employeeId: "a", summary: { present: 24, plannedLeave: 0, unplannedLeave: 0, absent: 0, halfDay: 0 } }], outside: [] })),
+}));
 vi.mock("../src/sockets", () => ({ emitToCompany: vi.fn() }));
 vi.mock("../src/services/staffSummary", () => ({
   summaryBook: vi.fn(),
@@ -33,7 +38,7 @@ vi.mock("../src/services/staffSummary", () => ({
     },
     mis: { today: "2026-12-28", rows: [{ employeeId: "a", cells: { "2026-12-01": { code: "EL" } } }] },
     summary: {
-      month: "2026-12",
+      month: db.month,
       title: "December 2026",
       today: "2026-12-28",
       missingReports: [],
@@ -51,7 +56,7 @@ import { prisma } from "../src/lib/db";
 import { buildXlsx } from "../src/lib/xlsx";
 import { attendanceFor } from "../src/services/attendance";
 import { leaveAndPresent } from "../src/services/misLeave";
-import { advanceFor, circlesFor, circleSum, computeSalary, daysInMonth } from "../src/services/payrollRules";
+import { advanceFor, leaveBalanceFor, circlesFor, circleSum, computeSalary, daysInMonth } from "../src/services/payrollRules";
 import { getSalaryMonth, linkSalaryRows, parseSalaryFile, salaryBook, setAdvanceAmount } from "../src/services/salary";
 
 const base = { salary: 31000, monthDays: 31, paidAuto: 2, unpaidLeave: 1, absent: 1, halfDays: 0, weeklyOffs: 0, misDays: 1, smallDays: 0, bigDays: 0, paidLeave: null, freeLeave: null, fromBalance: null, otherDays: null, daysCut: null, nps: null, advance: 0 };
@@ -116,6 +121,32 @@ describe("advance recovery", () => {
   it("typed without an advance on record = just that month", () => expect(advanceFor([], [{ month: "2026-12", advance: 700 }], "2026-12").deduct).toBe(700));
 });
 
+describe("leave balance", () => {
+  const came = { present: 24, paidAuto: 0, unpaidLeave: 0, absent: 0, halfDays: 0 };
+  const run = (days: Record<string, object>, typed: object[], month: string) =>
+    leaveBalanceFor(typed.map((t) => ({ month: "2026-12", cfLeave: null, paidLeave: null, freeLeave: null, fromBalance: null, ...t })), (m) => (days[m] ? { ...came, ...days[m] } : null), month);
+  it("came every day in December: 2 leaves can be taken in January", () => {
+    expect(run({ "2026-12": {} }, [], "2026-12")).toMatchObject({ open: 0, earned: 1, close: 1 });
+    expect(run({ "2026-12": {}, "2027-01": { absent: 2 } }, [], "2027-01")).toEqual({ open: 1, available: 2, auto: 1, used: 1, earned: 0, close: 0 });
+  });
+  it("any leave, also half a day or approved leave, earns nothing", () => {
+    for (const d of [{ absent: 1 }, { halfDays: 1 }, { paidAuto: 1 }, { unpaidLeave: 1 }, { present: 0 }]) expect(run({ "2026-12": d }, [], "2026-12")!.earned).toBe(0);
+  });
+  it("December's typed balance is carried on, and used by itself only from January", () => {
+    const days = { "2026-12": { absent: 3 }, "2027-01": { absent: 3 }, "2027-02": {} };
+    expect(run(days, [{ cfLeave: 5 }], "2026-12")).toMatchObject({ auto: 0, close: 5 });
+    expect(run(days, [{ cfLeave: 5, fromBalance: 2 }], "2026-12")).toMatchObject({ used: 2, close: 3 });
+    expect(run(days, [{ cfLeave: 5 }], "2027-01")).toMatchObject({ open: 5, used: 2, close: 3 });
+    expect(run(days, [{ cfLeave: 5 }], "2027-02")).toMatchObject({ open: 3, used: 0, earned: 1, close: 4 });
+    expect(run(days, [{ cfLeave: 5 }, { month: "2027-02", cfLeave: 0 }], "2027-02")).toMatchObject({ open: 0, close: 1 });
+  });
+  it("never used below zero; nothing known = no balance", () => {
+    expect(run({ "2027-01": { absent: 9 } }, [{ cfLeave: 2 }], "2027-01")).toMatchObject({ used: 2, close: 0 });
+    expect(run({}, [], "2027-01")).toBeNull();
+    expect(run({ "2026-11": {} }, [], "2026-11")).toBeNull();
+  });
+});
+
 describe("the Advance amount box", () => {
   const set = (amount: number | null, month = "2026-12") => setAdvanceAmount("c", "me", month, { personId: "p1" }, amount);
   beforeEach(() => {
@@ -173,6 +204,15 @@ describe("salary month", () => {
     const s = await getSalaryMonth("c", "2026-12");
     expect(s.workingDays).toBe(1);
     expect(s.rows[0]).toMatchObject({ payableDays: 18, dayRate: 967.74 });
+  });
+  it("in January the balance earned in December covers an absent day", async () => {
+    db.month = "2027-01";
+    db.entries = [entry({ month: "2026-12", salary: 31000, cfLeave: 1 })];
+    const a = (await getSalaryMonth("c", "2027-01")).rows.find((r) => r.employeeId === "a")!;
+    db.month = "2026-12";
+    // December (read from attendance): every day present → 1 + 1. January: 2 not paid − 1 free − 1 from the balance.
+    expect(a.leave).toEqual({ open: 2, available: 3, auto: 1, used: 1, earned: 0, close: 1 });
+    expect(a.result).toMatchObject({ freeLeave: 1, fromBalance: 1, attendanceDays: 0 });
   });
   it("the Excel ends with the actual salary and has the same width in every row", async () => {
     const rows = salaryBook(await getSalaryMonth("c", "2026-12")).sheets[0].rows;

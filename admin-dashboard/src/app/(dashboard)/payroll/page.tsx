@@ -20,6 +20,7 @@ const GROUPS: [string, number, string][] = [
   ['SMALL LATE CIRCLES', 4, 'bg-amber-50 text-amber-800 dark:bg-amber-950/40 dark:text-amber-300'],
   ['BIG LATE CIRCLES', 4, 'bg-orange-50 text-orange-800 dark:bg-orange-950/40 dark:text-orange-300'],
   ['LEAVE / ABSENT', 4, 'bg-rose-50 text-rose-800 dark:bg-rose-950/40 dark:text-rose-300'],
+  ['LEAVE BALANCE', 5, 'bg-teal-50 text-teal-800 dark:bg-teal-950/40 dark:text-teal-300'],
   ['OTHER', 2, 'bg-gray-100 text-gray-700 dark:bg-gray-800 dark:text-gray-300'],
   ['ACTUAL SALARY', 3, 'bg-emerald-100 text-emerald-900 dark:bg-emerald-900/50 dark:text-emerald-200'],
 ];
@@ -199,6 +200,11 @@ export default function PayrollPage() {
                       ['Free leave', 'text-right'],
                       ['Cut', 'text-center'],
                       ['Weekly off cut', 'text-center'],
+                      ['Opening', cn('text-right', EDGE)],
+                      ['Available this month', 'text-center'],
+                      ['Used', 'text-right'],
+                      ['Earned', 'text-center'],
+                      ['Closing balance', 'text-center'],
                       ['Other days', cn('text-right', EDGE)],
                       ['Note', 'text-left'],
                       [`One day's salary (÷ ${d.dayDivisor})`, cn('text-right', EDGE)],
@@ -293,6 +299,18 @@ export default function PayrollPage() {
                         <td className="px-2 text-center" title={r.weeklyOffDates.map(dayText).join(', ')}>
                           {cut(r.weeklyOffs)}
                         </td>
+                        <td className={cn('px-2 text-right', EDGE)}>
+                          <EditCell value={r.typed.cfLeave} auto={r.leave?.open} label={`Opening leave balance of ${r.name}`} onSave={(v) => save(r, { cfLeave: num(v) })} className="w-12" />
+                        </td>
+                        <td className="px-2 text-center">{r.leave?.available ?? ''}</td>
+                        <td className="px-2 text-right">
+                          <EditCell value={r.typed.fromBalance} auto={r.leave?.auto} edited={r.typed.fromBalance !== null} label={`Leave balance used by ${r.name}`} onSave={(v) => save(r, { fromBalance: num(v) })} className="w-12" />
+                        </td>
+                        <td className="px-2 text-center" title={r.leave?.earned ? `Came on every working day${d.isRunning ? ' so far' : ''}` : undefined}>
+                          {r.leave?.earned || ''}
+                        </td>
+                        <td className="px-2 text-center font-semibold">{r.leave?.close ?? ''}</td>
+
                         <td className={cn('px-2 text-right', EDGE)}>
                           <EditCell value={r.otherDays} label={`Other days to cut for ${r.name}`} onSave={(v) => save(r, { otherDays: num(v) })} className="w-12" />
                         </td>

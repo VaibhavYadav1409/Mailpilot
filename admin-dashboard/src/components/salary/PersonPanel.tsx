@@ -46,17 +46,6 @@ export function PersonPanel({ r, d, save, onHide }: { r: SalaryRow; d: SalaryDat
           <p className="text-xs text-gray-500">Early-coming days left for next month: {c.early.next}</p>
         </section>
 
-        <section className="space-y-2">
-          <h4 className="font-semibold">Leave balance</h4>
-          <Line label="Brought forward">
-            <EditCell value={r.typed.cfLeave} auto={c.leaveBalance.open ?? undefined} edited={false} label={`Leave balance of ${r.name}`} onSave={(v) => save(r, { cfLeave: num(v) })} className="w-16" />
-          </Line>
-          <Line label="Use for unpaid days this month">
-            <EditCell value={r.fromBalance} label={`Leave balance used by ${r.name}`} onSave={(v) => save(r, { fromBalance: num(v) })} className="w-16" />
-          </Line>
-          <p className="text-xs text-gray-500">Left: {c.leaveBalance.next ?? 'not set'}. Used only when you type it.</p>
-        </section>
-
         <Advances r={r} d={d} onDone={done} />
 
         <section className="space-y-2">
