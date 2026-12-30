@@ -6,7 +6,8 @@ import { Trash2 } from 'lucide-react';
 import api from '@/services/api';
 import { DayStrip } from './DayStrip';
 import { EditCell } from './EditCell';
-import { errText, rs, type EntryPatch, type SalaryData, type SalaryRow } from './salaryApi';
+import { cn } from '@/utils/cn';
+import { dayText, errText, rs, type EntryPatch, type SalaryData, type SalaryRow } from './salaryApi';
 
 const num = (v: number | string | null) => v as number | null;
 
@@ -24,6 +25,7 @@ export function PersonPanel({ r, d, save, onHide }: { r: SalaryRow; d: SalaryDat
 
   return (
     <div className="space-y-5 text-sm">
+      <Working r={r} d={d} />
       <DayStrip row={r} today={d.today} />
 
       <div className="flex flex-wrap gap-x-10 gap-y-5">
@@ -89,6 +91,68 @@ export function PersonPanel({ r, d, save, onHide }: { r: SalaryRow; d: SalaryDat
   );
 }
 
+/** The salary worked out step by step, with this person's own numbers. */
+function Working({ r, d }: { r: SalaryRow; d: SalaryData }) {
+  const x = r.result;
+  const n = (v: number, one: string) => `${v} ${one}${v === 1 ? '' : 's'}`;
+  const parts: [string, number, string][] = [
+    ['Leave / absent', x.attendanceDays, `${x.notPaid} unpaid − ${x.freeLeave} free leave${x.fromBalance ? ` − ${x.fromBalance} from leave balance` : ''}`],
+    ['Weekly off inside leave', r.weeklyOffs, r.weeklyOffDates.map(dayText).join(', ')],
+    ['MIS', r.misDays, `${n(r.redCircles, 'red circle')}, 5 = 1 day`],
+    ...(['small', 'big'] as const).map((k): [string, number, string] => {
+      const c = r.circles[k];
+      return [`${k === 'small' ? 'Small' : 'Big'} late circles`, c.days, `${c.cf} brought forward + ${c.current} in ${d.circleMonth}${c.adjusted ? ` − ${c.adjusted} early` : ''} − ${c.waived} waived, ${k === 'small' ? 5 : 3} = 1 day, ${c.next} carried forward`];
+    }),
+    ['Other days', r.otherDays ?? 0, 'typed by you'],
+  ];
+  const used = parts.filter((p) => p[1] > 0);
+  const typed = r.daysCut !== null;
+  return (
+    <section className="space-y-2">
+      <h4 className="font-semibold">How the actual salary is made</h4>
+      <table className="text-sm">
+        <tbody>
+          {used.map(([label, days, why]) => (
+            <tr key={label} className={cn(typed && 'text-gray-400')}>
+              <td className="pr-6 py-0.5">{label}</td>
+              <td className="pr-6 text-right tabular-nums">{n(days, 'day')}</td>
+              <td className="text-xs text-gray-500">{why}</td>
+            </tr>
+          ))}
+          <tr className="border-t border-gray-200 dark:border-gray-700 font-semibold">
+            <td className="pr-6 py-1">Days to cut</td>
+            <td className="pr-6 text-right tabular-nums">{n(x.daysCut, 'day')}</td>
+            <td className="text-xs font-normal text-gray-500">{typed ? `typed by you (automatic: ${x.autoDays})` : used.length ? 'total of the lines above' : 'nothing to cut'}</td>
+          </tr>
+          {r.salary !== null && (
+            <>
+              <Money label="Monthly salary" v={r.salary} />
+              <Money label="Amount cut" v={-(x.cutAmount ?? 0)} why={`${rs(r.salary)} ÷ ${d.dayDivisor} × ${n(x.daysCut, 'day')}`} />
+              <Money label="NPS" v={-(r.nps ?? 0)} />
+              <Money label="Advance deduction" v={-r.advance} why={r.advanceLedger.amount ? `${rs(r.advanceLedger.left)} left of ${rs(r.advanceLedger.amount)}` : undefined} />
+              <tr className="border-t border-gray-200 dark:border-gray-700 font-bold text-emerald-700 dark:text-emerald-400">
+                <td className="pr-6 py-1">Actual salary</td>
+                <td className="pr-6 text-right tabular-nums">{rs(x.net)}</td>
+                <td />
+              </tr>
+            </>
+          )}
+        </tbody>
+      </table>
+    </section>
+  );
+}
+
+function Money({ label, v, why }: { label: string; v: number; why?: string }) {
+  return (
+    <tr>
+      <td className="pr-6 py-0.5">{label}</td>
+      <td className="pr-6 text-right tabular-nums">{v < 0 ? `− ${rs(-v)}` : rs(v + 0)}</td>
+      <td className="text-xs text-gray-500">{why}</td>
+    </tr>
+  );
+}
+
 function Line({ label, children }: { label: string; children: React.ReactNode }) {
   return (
     <div className="flex items-center justify-between gap-4">
@@ -121,7 +185,7 @@ function Advances({ r, d, onDone }: { r: SalaryRow; d: SalaryData; onDone: () =>
       {r.advanceLedger.items.map((i) => (
         <p key={i.id} className="flex items-center gap-2">
           <span>
-            {rs(i.amount)}, {rs(i.monthly)} a month from {i.startMonth}
+            {rs(i.amount)}{i.monthly > 0 && `, ${rs(i.monthly)} a month`} from {i.startMonth}
             {i.department && ` · ${i.department}`}
             {i.approvedBy && ` · approved by ${i.approvedBy}`}
           </span>

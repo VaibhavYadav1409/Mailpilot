@@ -85,20 +85,42 @@ export interface AdvanceItem {
   startMonth: string;
 }
 
-/** Advance recovery for `month`: the agreed instalment, or what HR typed, until nothing is left. */
+/**
+ * Advance recovery for `month`, until nothing is left. The monthly deduction is
+ * the agreed one until HR types another; a typed amount then stays for the next
+ * months too. Typed 0 = no deduction in that month only.
+ */
 export function advanceFor(items: AdvanceItem[], typed: { month: string; advance: number | null }[], month: string) {
   const by = new Map(typed.map((t) => [t.month, t.advance]));
   const first = items.map((i) => i.startMonth).sort()[0];
   const now = by.get(month) ?? null;
-  if (!first || first > month) return { open: 0, planned: 0, deduct: now ?? 0, left: 0 };
+  const none = { amount: 0, start: null as string | null, open: 0, planned: 0, deduct: now ?? 0, left: 0 };
+  if (!first || first > month) return none;
   let left = 0;
+  let amount = 0;
+  let rate = 0;
+  let start: string | null = null;
   for (let m = first; ; m = nextMonth(m)) {
-    left = r2(left + items.filter((i) => i.startMonth === m).reduce((n, i) => n + i.amount, 0));
+    // Paid back: what comes later is a new advance.
+    if (left === 0) [amount, rate, start] = [0, 0, null];
+    for (const i of items) {
+      if (i.startMonth !== m) continue;
+      start ??= m;
+      amount = r2(amount + i.amount);
+      left = r2(left + i.amount);
+      rate = r2(rate + i.monthly);
+    }
+    if (!start) {
+      if (m >= month) return none;
+      continue;
+    }
     const open = left;
-    const planned = Math.min(open, items.filter((i) => i.startMonth <= m).reduce((n, i) => n + i.monthly, 0));
-    const deduct = by.get(m) ?? planned;
+    const planned = Math.min(open, rate);
+    const t = by.get(m) ?? null;
+    const deduct = Math.min(open, t ?? planned);
+    if (t) rate = t;
     left = Math.max(0, r2(open - deduct));
-    if (m >= month) return { open, planned, deduct, left };
+    if (m >= month) return { amount, start, open, planned, deduct, left };
   }
 }
 
@@ -140,6 +162,33 @@ export function computeSalary(i: SalaryInput) {
   const net = i.salary === null || cutAmount === null ? null : Math.round(i.salary - cutAmount - (i.nps ?? 0) - i.advance);
   return { leaveDays, paidLeave, notPaid, freeLeave, fromBalance, attendanceDays, autoDays, daysCut, cutAmount, net };
 }
+
+/** What each column of the Payroll table means, in the same order — on the page and in the Excel. */
+export const payrollColumns = (monthDays: number, circleMonth: string): [string, string][] => [
+  ["Advance amount", "You type it. The full advance the person took."],
+  ["Deduct each month", "You type it. Cut from the salary every month until the advance is paid back. Type 0 to skip one month."],
+  ["Advance left", "Advance amount − everything deducted up to this month."],
+  ["NPS", "You type it. Cut from the salary every month."],
+  ["Monthly salary", "You type it. The full salary for the month, before any cut."],
+  ["Total working days", "Days in the month without Sundays, 2nd Saturday and holidays."],
+  ["Payable days", "Days the person was present (late, work from home and on duty count; a half day = ½)."],
+  ["Days to cut", "Leave / absent cut + weekly off cut + MIS cut + small circle cut + big circle cut + other days. You can type your own number."],
+  ["Paid leave (approved)", 'Days covered by "Advance Leave application received" on an Intimation Report. Not cut.'],
+  ["Unpaid leave", "Leave and absent days without an advance application (half day = ½), before the free leave."],
+  ["MIS approved", "Days the MIS was filled properly."],
+  ["MIS not approved (red)", "Days with a red circle: MIS not filled, or not filled properly."],
+  ["MIS cut", "Every 5 red circles = 1 day."],
+  ["Small late circles", `Brought forward + ${circleMonth} − 1 waived. Every 5 = 1 day cut; the rest is carried forward.`],
+  ["Big late circles", `Brought forward + ${circleMonth} − 1 waived. Every 3 = 1 day cut; the rest is carried forward.`],
+  ["Leave / absent", "What the unpaid leave is made of."],
+  ["Free leave", "1 day a month from the company for everyone, taken off the unpaid leave."],
+  ["Leave / absent cut", "Unpaid leave − free leave (− leave balance, if you used any)."],
+  ["Weekly off cut", "Sunday / weekly off in the middle of continuous leave."],
+  ["Other days", "You type it. Extra days to cut, e.g. held from last month."],
+  ["One day's salary", `Monthly salary ÷ ${monthDays} (days in this month).`],
+  ["Amount cut", "One day's salary × days to cut."],
+  ["Actual salary", "Monthly salary − amount cut − NPS − advance deduction."],
+];
 
 /** The rules in words — on the Payroll page and in the Excel. */
 export const PAYROLL_RULES = [

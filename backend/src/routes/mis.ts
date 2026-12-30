@@ -18,7 +18,7 @@ import { MisGraphError, buildMisAuthUrl, scopesAllowWrite } from "../services/mi
 import { StuckError, dismissStuckTask, listStuck, runStuckTasks, updateStuckSettings } from "../services/misStuckJob";
 import { getMisHealth, recheckDays } from "../services/misHealth";
 import { AttendanceError, attendanceXlsx, getAttendanceMonth } from "../services/attendance";
-import { NUMBER_FIELDS, SalaryError, addAdvance, addSalaryPerson, applySalaryImport, clearOtherDays, removeAdvance, savePersonInfo, setMisNeeded, getSalaryMonth, previewSalaryFile, salaryXlsx, saveSalaryEntry, setSalaryHidden } from "../services/salary";
+import { NUMBER_FIELDS, SalaryError, addAdvance, addSalaryPerson, applySalaryImport, clearOtherDays, removeAdvance, savePersonInfo, setMisNeeded, setAdvanceAmount, getSalaryMonth, previewSalaryFile, salaryXlsx, saveSalaryEntry, setSalaryHidden } from "../services/salary";
 import { prisma } from "../lib/db";
 import { getMisDaysForEmployee } from "../services/msiService";
 import { CircleError, circleWorkbook, getCircleMonth, setCircleMark } from "../services/misCircle";
@@ -1107,6 +1107,17 @@ misRouter.post("/salary/advance", requireAuth, requireMinRole("ADMIN"), async (r
   if (!body.success) return res.status(400).json({ error: "Type the advance amount, the monthly deduction and the first month." });
   try {
     await addAdvance(req.user!.companyId, req.user!.employeeId, body.data, body.data);
+    return res.json({ success: true });
+  } catch (e) {
+    return handle(res, e);
+  }
+});
+
+misRouter.put("/salary/advance-amount", requireAuth, requireMinRole("ADMIN"), async (req, res) => {
+  const body = z.object({ ...salaryKey, month: salaryMonth, amount: money.nullable() }).safeParse(req.body);
+  if (!body.success) return res.status(400).json({ error: "Type the advance amount as a number." });
+  try {
+    await setAdvanceAmount(req.user!.companyId, req.user!.employeeId, body.data.month, body.data, body.data.amount);
     return res.json({ success: true });
   } catch (e) {
     return handle(res, e);

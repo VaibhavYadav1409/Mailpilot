@@ -36,6 +36,8 @@ export interface SalaryRow {
   nps: number | null;
   advance: number;
   present: number | null;
+  payableDays: number | null;
+  dayRate: number | null;
   late: number;
   wfh: number;
   attendancePct: number | null;
@@ -49,7 +51,7 @@ export interface SalaryRow {
   circles: { small: CircleSum; big: CircleSum; early: { cf: number; current: number; next: number }; leaveBalance: { open: number | null; next: number | null } };
   earlyLeaving: number | null;
   typed: Record<'cfSmall' | 'cfBig' | 'smallCircles' | 'bigCircles' | 'adjSmall' | 'adjBig' | 'earlyComing' | 'cfEarly' | 'cfLeave' | 'advance', number | null>;
-  advanceLedger: { open: number; planned: number; deduct: number; left: number; items: { id: string; amount: number; monthly: number; startMonth: string; department: string | null; approvedBy: string | null; note: string | null }[] };
+  advanceLedger: { amount: number; start: string | null; open: number; planned: number; deduct: number; left: number; items: { id: string; amount: number; monthly: number; startMonth: string; department: string | null; approvedBy: string | null; note: string | null }[] };
   note: string | null;
   result: { leaveDays: number; paidLeave: number; notPaid: number; freeLeave: number; fromBalance: number; attendanceDays: number; autoDays: number; daysCut: number; cutAmount: number | null; net: number | null };
   cells: { date: string; att: string | null; note: string | null; mis: string | null }[] | null;
@@ -60,11 +62,14 @@ export interface SalaryData {
   today: string;
   isRunning: boolean;
   dayDivisor: number;
+  workingDays: number;
   /** Month whose late circles count in this salary. */
   circleMonth: string;
   rows: SalaryRow[];
   hidden: { personId: string; name: string }[];
   rules: string[];
+  /** Column name + what it means. */
+  columns: [string, string][];
   missingReports: string[];
   openHolidays: string[];
   unmatched: string[];

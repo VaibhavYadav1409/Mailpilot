@@ -12,7 +12,7 @@ import { attendanceBook } from "./attendance";
 import { circleBook } from "./misCircle";
 import { editDistance, matchPersonByName } from "./misEmail";
 import { OUTSIDE } from "./misLeave";
-import { advanceFor, circlesFor, computeSalary, daysInMonth, PAYROLL_RULES, previousMonth, r2, type SalaryInput } from "./payrollRules";
+import { advanceFor, circlesFor, computeSalary, daysInMonth, PAYROLL_RULES, payrollColumns, previousMonth, r2, type SalaryInput } from "./payrollRules";
 import { staffSummaryData } from "./staffSummary";
 
 export class SalaryError extends Error {
@@ -97,6 +97,8 @@ async function salaryData(companyId: string, monthParam?: string, now = new Date
       firm: person?.firm ?? null,
       ...input,
       present: a?.summary.present ?? null,
+      /** Days present, a half day counted as ½. */
+      payableDays: a ? r2(a.summary.present - a.summary.halfDay / 2) : null,
       late: a?.summary.late ?? 0,
       wfh: a?.summary.wfh ?? 0,
       attendancePct: a?.summary.pct ?? null,
@@ -114,6 +116,7 @@ async function salaryData(companyId: string, monthParam?: string, now = new Date
       advanceLedger: { ...advance, items: myAdvances.map((x) => ({ id: x.id, amount: x.amount, monthly: x.monthly, startMonth: x.startMonth, department: x.department, approvedBy: x.approvedBy, note: x.note })) },
       note: e?.note ?? null,
       result: computeSalary(input),
+      dayRate: input.salary === null ? null : r2(input.salary / monthDays),
       /** Day by day: attendance code + note, MIS code. */
       cells: a
         ? att.days.map((d) => ({
@@ -153,11 +156,14 @@ async function salaryData(companyId: string, monthParam?: string, now = new Date
     today: summary.today,
     isRunning: summary.today.slice(0, 7) === month,
     dayDivisor: monthDays,
+    /** Whole month, also when it is not finished yet. */
+    workingDays: att.days.filter((d) => !d.isOff).length,
     /** The sheet counts last month's late circles in this month's salary. */
     circleMonth: monthName(previousMonth(month)),
     rows,
     hidden,
     rules: PAYROLL_RULES,
+    columns: payrollColumns(monthDays, monthName(previousMonth(month))),
     missingReports: summary.missingReports,
     openHolidays: att.openHolidays,
     unmatched: [...new Set(att.unmatched.map((u) => u.name))],
@@ -254,6 +260,27 @@ export async function addAdvance(companyId: string, actorId: string, key: Person
   const p = await findOrAddPerson(companyId, key);
   await prisma.salaryAdvance.create({ data: { companyId, personId: p.id, amount: a.amount, monthly: Math.min(a.monthly, a.amount), startMonth: a.startMonth, department: a.department?.trim() || null, approvedBy: a.approvedBy?.trim() || null, note: a.note?.trim() || null } });
   await prisma.auditLog.create({ data: { companyId, employeeId: actorId, action: "SALARY_ADVANCE_ADDED", metadata: { personId: p.id, name: p.name, startMonth: a.startMonth } } });
+}
+
+/** The "Advance amount" box: adds the advance, changes it, or (empty / 0) removes it. */
+export async function setAdvanceAmount(companyId: string, actorId: string, month: string, key: PersonKey, amount: number | null) {
+  if (!MONTH.test(month)) throw new SalaryError(400, "Invalid month — use YYYY-MM.");
+  const p = await findOrAddPerson(companyId, key);
+  const [items, typed] = await Promise.all([
+    prisma.salaryAdvance.findMany({ where: { companyId, personId: p.id } }),
+    prisma.salaryEntry.findMany({ where: { companyId, personId: p.id, month: { lte: month } }, select: { month: true, advance: true } }),
+  ]);
+  const { start } = advanceFor(items, typed, month);
+  const active = start ? items.filter((i) => i.startMonth >= start && i.startMonth <= month) : [];
+  if (active.length > 1) throw new SalaryError(409, `${p.name} has ${active.length} advances. Open the person to change them.`);
+  if (!amount) {
+    if (!active.length) return;
+    await prisma.salaryAdvance.deleteMany({ where: { id: active[0].id, companyId } });
+    // No advance, so nothing to deduct for it this month either.
+    await prisma.salaryEntry.updateMany({ where: { companyId, personId: p.id, month }, data: { advance: null, updatedById: actorId } });
+  } else if (active.length) await prisma.salaryAdvance.updateMany({ where: { id: active[0].id, companyId }, data: { amount } });
+  else await prisma.salaryAdvance.create({ data: { companyId, personId: p.id, amount, monthly: 0, startMonth: month } });
+  await prisma.auditLog.create({ data: { companyId, employeeId: actorId, action: "SALARY_ADVANCE_CHANGED", metadata: { personId: p.id, name: p.name, month } } });
 }
 
 export async function removeAdvance(companyId: string, actorId: string, id: string) {
@@ -555,21 +582,19 @@ export function salaryBook(s: Awaited<ReturnType<typeof getSalaryMonth>>): XlsxB
     ["Name", 28, 1, (r) => r.name, "TOTAL"],
     ["Company", 26, 1, (r) => r.firm ?? ""],
     ["Office time", 22, 1, (r) => r.shift ?? ""],
+    ["Advance amount", 11, 5, (r) => r.advanceLedger.amount, sum((r) => r.advanceLedger.amount)],
+    ["Advance deducted this month", 11, 5, (r) => r.advance, s.totals.advance],
+    ["Advance left", 10, 5, (r) => r.advanceLedger.left, sum((r) => r.advanceLedger.left)],
+    ["NPS", 9, 5, (r) => r.nps ?? 0, s.totals.nps],
     ["Monthly salary", 12, 5, (r) => r.salary ?? "Not set", s.totals.salary],
-    ["Present", 8, 2, (r) => v(r.present)],
-    ["Late", 6, 2, (r) => r.late],
-    ["Half day", 7, 2, (r) => r.halfDays],
-    ["WFH", 6, 2, (r) => r.wfh],
-    ["Paid leave", 8, 2, (r) => r.result.paidLeave, s.totals.paidLeave],
-    ["Leave (no advance application)", 12, 2, (r) => r.unpaidLeave, sum((r) => r.unpaidLeave)],
-    ["Absent", 8, 2, (r) => r.absent, sum((r) => r.absent)],
-    ["Free leave (company)", 10, 2, (r) => r.result.freeLeave, sum((r) => r.result.freeLeave)],
-    ["From leave balance", 10, 2, (r) => r.result.fromBalance, sum((r) => r.result.fromBalance)],
-    ["Days cut: attendance", 11, 2, (r) => r.result.attendanceDays, sum((r) => r.result.attendanceDays)],
-    ["Days cut: weekly off in leave", 11, 2, (r) => r.weeklyOffs, sum((r) => r.weeklyOffs)],
-    ["MIS complete", 9, 2, (r) => (r.offMis ? "Off MIS" : r.misComplete)],
-    ["MIS red circles", 9, 2, (r) => r.redCircles, sum((r) => r.redCircles)],
-    ["Days cut: MIS", 9, 2, (r) => r.misDays, sum((r) => r.misDays)],
+    ["Total working days", 9, 2, (r) => (r.payableDays === null ? "" : s.workingDays)],
+    ["Payable days", 9, 2, (r) => v(r.payableDays)],
+    ["DAYS TO CUT", 9, 3, (r) => r.result.daysCut, s.totals.daysCut],
+    ["Paid leave (approved)", 10, 2, (r) => r.result.paidLeave, s.totals.paidLeave],
+    ["Unpaid leave", 9, 2, (r) => r.result.notPaid, sum((r) => r.result.notPaid)],
+    ["MIS approved", 9, 2, (r) => (r.offMis ? "Off MIS" : r.misComplete)],
+    ["MIS not approved (red)", 11, 2, (r) => r.redCircles, sum((r) => r.redCircles)],
+    ["MIS cut", 8, 2, (r) => r.misDays, sum((r) => r.misDays)],
     ...(["small", "big"] as const).flatMap((k): [string, number, number, (r: Row) => string | number, (number | string)?][] => {
       const t = k === "small" ? "Small" : "Big";
       return [
@@ -577,21 +602,27 @@ export function salaryBook(s: Awaited<ReturnType<typeof getSalaryMonth>>): XlsxB
         [`${t} circles: ${s.circleMonth}`, 10, 2, (r) => r.circles[k].current],
         [`${t} circles: removed for early coming`, 11, 2, (r) => r.circles[k].adjusted],
         [`${t} circles: waived`, 9, 2, (r) => r.circles[k].waived],
-        [`Days cut: ${k} circles`, 9, 2, (r) => r.circles[k].days, sum((r) => r.circles[k].days)],
-        [`${t} circles: carried to next month`, 11, 2, (r) => r.circles[k].next],
+        [`${t} circles: cut`, 9, 2, (r) => r.circles[k].days, sum((r) => r.circles[k].days)],
+        [`${t} circles: carry forward`, 11, 2, (r) => r.circles[k].next],
       ];
     }),
     ["Early coming (EC)", 9, 2, (r) => r.circles.early.current],
     ["Early leaving (ED)", 9, 2, (r) => r.earlyLeaving ?? 0],
-    ["Days cut: other", 9, 2, (r) => r.otherDays ?? 0, sum((r) => r.otherDays)],
-    ["TOTAL DAYS CUT", 10, 3, (r) => r.result.daysCut, s.totals.daysCut],
-    ["Salary cut", 11, 5, (r) => v(r.result.cutAmount), s.totals.cutAmount],
-    ["NPS", 9, 5, (r) => r.nps ?? 0, s.totals.nps],
-    ["Advance deducted", 10, 5, (r) => r.advance, s.totals.advance],
-    ["Advance left", 10, 5, (r) => r.advanceLedger.left, sum((r) => r.advanceLedger.left)],
-    ["SALARY TO PAY", 14, 6, (r) => v(r.result.net), s.totals.net],
-    ["Leave balance", 9, 2, (r) => v(r.circles.leaveBalance.next)],
+    ["Leave (no advance application)", 12, 2, (r) => r.unpaidLeave, sum((r) => r.unpaidLeave)],
+    ["Absent", 8, 2, (r) => r.absent, sum((r) => r.absent)],
+    ["Half day", 7, 2, (r) => r.halfDays],
+    ["Late", 6, 2, (r) => r.late],
+    ["WFH", 6, 2, (r) => r.wfh],
+    ["Free leave", 8, 2, (r) => r.result.freeLeave, sum((r) => r.result.freeLeave)],
+    ["From leave balance", 10, 2, (r) => r.result.fromBalance, sum((r) => r.result.fromBalance)],
+    ["Leave balance left", 10, 2, (r) => v(r.circles.leaveBalance.next)],
+    ["Leave / absent cut", 10, 2, (r) => r.result.attendanceDays, sum((r) => r.result.attendanceDays)],
+    ["Weekly off cut", 9, 2, (r) => r.weeklyOffs, sum((r) => r.weeklyOffs)],
+    ["Other days", 9, 2, (r) => r.otherDays ?? 0, sum((r) => r.otherDays)],
     ["Note", 44, 8, (r) => [r.daysCut !== null ? `Days cut typed by HR (automatic: ${r.result.autoDays})` : null, r.note].filter(Boolean).join(" · ")],
+    [`One day's salary (÷ ${s.dayDivisor})`, 11, 5, (r) => v(r.dayRate)],
+    ["Amount cut", 11, 5, (r) => v(r.result.cutAmount), s.totals.cutAmount],
+    ["ACTUAL SALARY", 14, 6, (r) => v(r.result.net), s.totals.net],
   ];
   const adv = s.rows.flatMap((r) => r.advanceLedger.items.map((i) => ({ r, i })));
   return {
@@ -626,10 +657,11 @@ export function salaryBook(s: Awaited<ReturnType<typeof getSalaryMonth>>): XlsxB
           [{ v: "ADVANCE RECOVERY", s: 4 }],
           [],
           ["Name", "Advance", "Monthly deduction", "From month", "Department", "Approved by", "Note"].map((x) => ({ v: x, s: 0 })),
-          ...adv.map(({ r, i }) => [{ v: r.name, s: 1 }, { v: i.amount, s: 5 }, { v: i.monthly, s: 5 }, { v: i.startMonth, s: 2 }, { v: i.department ?? "", s: 1 }, { v: i.approvedBy ?? "", s: 1 }, { v: i.note ?? "", s: 8 }]),
+          ...adv.map(({ r, i }) => [{ v: r.name, s: 1 }, { v: i.amount, s: 5 }, { v: i.monthly || r.advance, s: 5 }, { v: i.startMonth, s: 2 }, { v: i.department ?? "", s: 1 }, { v: i.approvedBy ?? "", s: 1 }, { v: i.note ?? "", s: 8 }]),
         ],
         colWidths: [28, 12, 12, 12, 20, 20, 40],
       },
+      { name: "What columns mean", rows: [[{ v: "WHAT EACH COLUMN MEANS", s: 4 }], [], ...s.columns.map(([a, b]) => [{ v: a, s: 1 }, { v: b, s: 8 }])], colWidths: [30, 110] },
       { name: "Payroll rules", rows: [[{ v: "PAYROLL RULES", s: 4 }], [], ...s.rules.map((x, i) => [{ v: `${i + 1}. ${x}` }])], colWidths: [140] },
     ],
   };

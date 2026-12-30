@@ -8,9 +8,10 @@ const db = vi.hoisted(() => ({
 }));
 vi.mock("../src/lib/db", () => ({
   prisma: {
-    salaryPerson: { findMany: vi.fn(async () => db.people) },
-    salaryEntry: { findMany: vi.fn(async (q: any) => db.entries.filter((e) => e.month <= q.where.month.lte).sort((a, b) => a.month.localeCompare(b.month))) },
-    salaryAdvance: { findMany: vi.fn(async () => db.advances) },
+    salaryPerson: { findMany: vi.fn(async () => db.people), findFirst: vi.fn(async () => db.people[0]) },
+    salaryEntry: { findMany: vi.fn(async (q: any) => db.entries.filter((e) => e.month <= q.where.month.lte).sort((a, b) => a.month.localeCompare(b.month))), updateMany: vi.fn() },
+    salaryAdvance: { findMany: vi.fn(async () => db.advances), create: vi.fn(), updateMany: vi.fn(), deleteMany: vi.fn() },
+    auditLog: { create: vi.fn() },
     employee: { findMany: vi.fn(async () => db.offMis) },
     misLeave: { findMany: vi.fn(async () => leaveRows) },
   },
@@ -46,11 +47,12 @@ vi.mock("../src/services/staffSummary", () => ({
   })),
 }));
 
+import { prisma } from "../src/lib/db";
 import { buildXlsx } from "../src/lib/xlsx";
 import { attendanceFor } from "../src/services/attendance";
 import { leaveAndPresent } from "../src/services/misLeave";
 import { advanceFor, circlesFor, circleSum, computeSalary, daysInMonth } from "../src/services/payrollRules";
-import { getSalaryMonth, linkSalaryRows, parseSalaryFile, salaryBook } from "../src/services/salary";
+import { getSalaryMonth, linkSalaryRows, parseSalaryFile, salaryBook, setAdvanceAmount } from "../src/services/salary";
 
 const base = { salary: 31000, monthDays: 31, paidAuto: 2, unpaidLeave: 1, absent: 1, halfDays: 0, weeklyOffs: 0, misDays: 1, smallDays: 0, bigDays: 0, paidLeave: null, freeLeave: null, fromBalance: null, otherDays: null, daysCut: null, nps: null, advance: 0 };
 const NONE = { salary: null, nps: null, paidLeave: null, freeLeave: null, fromBalance: null, otherDays: null, daysCut: null, advance: null, note: null, smallCircles: null, bigCircles: null, cfSmall: null, cfBig: null, adjSmall: null, adjBig: null, earlyComing: null, cfEarly: null, earlyLeaving: null, cfLeave: null };
@@ -97,12 +99,49 @@ describe("advance recovery", () => {
   const item = { amount: 5000, monthly: 2000, startMonth: "2026-12" };
   it("the instalment every month until nothing is left", () => {
     expect(advanceFor([item], [], "2026-11").deduct).toBe(0);
-    expect(advanceFor([item], [], "2026-12")).toEqual({ open: 5000, planned: 2000, deduct: 2000, left: 3000 });
-    expect(advanceFor([item], [], "2027-02")).toEqual({ open: 1000, planned: 1000, deduct: 1000, left: 0 });
+    expect(advanceFor([item], [], "2026-12")).toEqual({ amount: 5000, start: "2026-12", open: 5000, planned: 2000, deduct: 2000, left: 3000 });
+    expect(advanceFor([item], [], "2027-02")).toMatchObject({ amount: 5000, open: 1000, planned: 1000, deduct: 1000, left: 0 });
     expect(advanceFor([item], [], "2027-03").deduct).toBe(0);
   });
   it("a month typed by HR counts instead", () => expect(advanceFor([item], [{ month: "2026-12", advance: 0 }], "2027-01")).toMatchObject({ open: 5000, deduct: 2000 }));
+  it("a deduction typed in the table stays for the next months, and never takes more than is left", () => {
+    const typed = [{ month: "2026-12", advance: 3000 }];
+    const it = { ...item, amount: 8000, monthly: 0 };
+    expect(advanceFor([it], [], "2026-12")).toMatchObject({ deduct: 0, left: 8000 });
+    expect(["2026-12", "2027-01", "2027-02", "2027-03"].map((m) => advanceFor([it], typed, m).deduct)).toEqual([3000, 3000, 2000, 0]);
+    expect(advanceFor([it], [{ month: "2026-12", advance: 9000 }], "2026-12")).toMatchObject({ deduct: 8000, left: 0 });
+  });
+  it("a new advance after the old one is paid back starts fresh", () =>
+    expect(advanceFor([item, { amount: 900, monthly: 300, startMonth: "2027-05" }], [], "2027-06")).toMatchObject({ amount: 900, start: "2027-05", deduct: 300, left: 300 }));
   it("typed without an advance on record = just that month", () => expect(advanceFor([], [{ month: "2026-12", advance: 700 }], "2026-12").deduct).toBe(700));
+});
+
+describe("the Advance amount box", () => {
+  const set = (amount: number | null, month = "2026-12") => setAdvanceAmount("c", "me", month, { personId: "p1" }, amount);
+  beforeEach(() => {
+    vi.clearAllMocks();
+    db.people = [{ id: "p1", name: "Asha Test" }];
+    db.entries = [];
+    db.advances = [];
+  });
+  it("adds, changes and removes the advance", async () => {
+    await set(8000);
+    expect(prisma.salaryAdvance.create).toHaveBeenCalledWith({ data: { companyId: "c", personId: "p1", amount: 8000, monthly: 0, startMonth: "2026-12" } });
+    db.advances = [{ id: "x", amount: 8000, monthly: 0, startMonth: "2026-12" }];
+    await set(9000, "2027-01");
+    expect(prisma.salaryAdvance.updateMany).toHaveBeenCalledWith({ where: { id: "x", companyId: "c" }, data: { amount: 9000 } });
+    await set(null);
+    expect(prisma.salaryAdvance.deleteMany).toHaveBeenCalledWith({ where: { id: "x", companyId: "c" } });
+    expect(prisma.salaryEntry.updateMany).toHaveBeenCalled();
+  });
+  it("a paid-back advance is left alone; two running ones are changed inside the person", async () => {
+    db.advances = [{ id: "x", amount: 1000, monthly: 1000, startMonth: "2026-10" }];
+    await set(500);
+    expect(prisma.salaryAdvance.create).toHaveBeenCalled();
+    expect(prisma.salaryAdvance.updateMany).not.toHaveBeenCalled();
+    db.advances = [1, 2].map((id) => ({ id, amount: 9000, monthly: 10, startMonth: "2026-12" }));
+    await expect(set(500)).rejects.toThrow("2 advances");
+  });
 });
 
 describe("salary month", () => {
@@ -130,9 +169,15 @@ describe("salary month", () => {
     expect(s.rows.map((r) => r.name)).toEqual(["Asha Test", "Outside Person"]);
     expect(s.totals).toMatchObject({ net: 36174, salary: 40000, daysCut: 4 });
   });
-  it("the Excel tab has the same width in every row", async () => {
+  it("payable days = present, a half day ½; working days are the whole month", async () => {
+    const s = await getSalaryMonth("c", "2026-12");
+    expect(s.workingDays).toBe(1);
+    expect(s.rows[0]).toMatchObject({ payableDays: 18, dayRate: 967.74 });
+  });
+  it("the Excel ends with the actual salary and has the same width in every row", async () => {
     const rows = salaryBook(await getSalaryMonth("c", "2026-12")).sheets[0].rows;
     expect(new Set(rows.slice(2, 6).map((r) => r.length)).size).toBe(1);
+    expect((rows[2].at(-1) as { v: string }).v).toBe("ACTUAL SALARY");
   });
 });
 
