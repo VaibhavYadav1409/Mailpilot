@@ -140,6 +140,12 @@ describe("leave balance", () => {
     expect(run(days, [{ cfLeave: 5 }], "2027-02")).toMatchObject({ open: 3, used: 0, earned: 1, close: 4 });
     expect(run(days, [{ cfLeave: 5 }, { month: "2027-02", cfLeave: 0 }], "2027-02")).toMatchObject({ open: 0, close: 1 });
   });
+  it("a balance below zero gives nothing, the free leave still counts, and earned leave brings it up", () => {
+    const days = { "2027-01": { absent: 2 }, "2027-02": {} };
+    const t = [{ month: "2027-01", cfLeave: -4 }];
+    expect(run(days, t, "2027-01")).toEqual({ open: -4, available: 1, auto: 0, used: 0, earned: 0, close: -4 });
+    expect(run(days, t, "2027-02")).toMatchObject({ open: -4, earned: 1, close: -3 });
+  });
   it("never used below zero; nothing known = no balance", () => {
     expect(run({ "2027-01": { absent: 9 } }, [{ cfLeave: 2 }], "2027-01")).toMatchObject({ used: 2, close: 0 });
     expect(run({}, [], "2027-01")).toBeNull();

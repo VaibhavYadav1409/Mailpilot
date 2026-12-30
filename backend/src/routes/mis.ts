@@ -973,6 +973,8 @@ misRouter.get("/attendance/export", requireAuth, requireMinRole("ADMIN"), async 
 const salaryMonth = z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/);
 const money = z.number().finite().min(0).max(100_000_000);
 const dayCount = z.number().finite().min(0).max(31);
+/** Leave balance: below zero when more was taken than earned. */
+const leaveBalance = z.number().finite().min(-999).max(999);
 const circleCount = z.number().finite().min(0).max(999);
 const salaryKey = { personId: z.string().uuid().nullish(), employeeId: z.string().uuid().nullish() };
 
@@ -993,7 +995,7 @@ misRouter.put("/salary/entry", requireAuth, requireMinRole("ADMIN"), async (req,
       ...salaryKey,
       patch: z
         .object({
-          ...(Object.fromEntries(NUMBER_FIELDS.map((f) => [f, (["salary", "nps", "advance"].includes(f) ? money : /Circles|^cf|^adj|^early/.test(f) ? circleCount : dayCount).nullable()])) as Record<(typeof NUMBER_FIELDS)[number], z.ZodNullable<z.ZodNumber>>),
+          ...(Object.fromEntries(NUMBER_FIELDS.map((f) => [f, (["salary", "nps", "advance"].includes(f) ? money : f === "cfLeave" ? leaveBalance : /Circles|^cf|^adj|^early/.test(f) ? circleCount : dayCount).nullable()])) as Record<(typeof NUMBER_FIELDS)[number], z.ZodNullable<z.ZodNumber>>),
           note: z.string().max(500).nullable(),
         })
         .partial()
@@ -1058,7 +1060,7 @@ misRouter.post("/salary/import/apply", requireAuth, requireMinRole("ADMIN"), asy
             otherDays: dayCount.nullable(),
             shift: text,
             firm: text,
-            leaveBalance: circleCount.nullish(),
+            leaveBalance: leaveBalance.nullish(),
             advanceLeft: money.nullish(),
             advanceMonthly: money.nullish(),
             circles: z.object({ smallCircles: circleCount, bigCircles: circleCount, earlyComing: circleCount, earlyLeaving: circleCount, cfSmall: circleCount, cfBig: circleCount, cfEarly: circleCount }).nullish(),

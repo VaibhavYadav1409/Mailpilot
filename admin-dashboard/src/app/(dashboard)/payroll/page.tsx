@@ -308,7 +308,7 @@ export default function PayrollPage() {
                           {cut(r.weeklyOffs)}
                         </td>
                         <td className={cn('px-2 text-right', EDGE)}>
-                          <EditCell value={r.typed.cfLeave} auto={r.leave?.open} label={`Opening leave balance of ${r.name}`} onSave={(v) => save(r, { cfLeave: num(v) })} className="w-12" />
+                          <EditCell negative value={r.typed.cfLeave} auto={r.leave?.open} label={`Opening leave balance of ${r.name}`} onSave={(v) => save(r, { cfLeave: num(v) })} className="w-12" />
                         </td>
                         <td className="px-2 text-center">{r.leave?.available ?? ''}</td>
                         <td className="px-2 text-right">

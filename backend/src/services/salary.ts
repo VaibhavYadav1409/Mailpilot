@@ -406,7 +406,7 @@ export function parseSalaryFile(buf: Buffer): SalaryFile {
           advance: pos(advCol),
           remarks: remarkCols.map((c) => (row[c] ?? "").trim()).filter(Boolean).join(" · ") || null,
           firm: (firmCol < 0 ? "" : (row[firmCol] ?? "")).trim() || null,
-          leaveBalance: balanceCol < 0 || num(row[balanceCol]) === null ? null : r2(Math.max(0, num(row[balanceCol])!)),
+          leaveBalance: balanceCol < 0 || num(row[balanceCol]) === null ? null : r2(num(row[balanceCol])!),
           advanceLeft: pendingCol < 0 ? null : num(/balance\s*[-:–]?\s*(?:rs\.?\s*)?([\d,]+)/i.exec(row[pendingCol] ?? "")?.[1]),
         });
       }

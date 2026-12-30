@@ -110,6 +110,8 @@ export const leaveStart = (typed: { month: string; cfLeave: number | null }[], m
  * Leave balance for `month`. Someone who came on every working day keeps that
  * month's free leave: closing = opening − used + earned, and that is next
  * month's opening unless HR types another.
+ * Below zero = more leave taken than earned: nothing can be used until earned
+ * leave brings it above zero; the month's own free leave still counts.
  * null = nothing known (no attendance and nothing typed).
  */
 export function leaveBalanceFor(typed: ({ month: string; cfLeave: number | null } & LeaveTyped)[], days: (month: string) => LeaveDays | null, month: string) {
@@ -124,12 +126,12 @@ export function leaveBalanceFor(typed: ({ month: string; cfLeave: number | null 
     const own = { paidLeave: t?.paidLeave ?? null, freeLeave: t?.freeLeave ?? null };
     const leave = { ...(d ?? { paidAuto: 0, unpaidLeave: 0, absent: 0, halfDays: 0 }), ...own };
     /** What the balance covers when HR types nothing. */
-    const auto = m >= LEAVE_AUTO_FROM ? splitLeave({ ...leave, fromBalance: open }).fromBalance : 0;
+    const auto = m >= LEAVE_AUTO_FROM ? splitLeave({ ...leave, fromBalance: Math.max(0, open) }).fromBalance : 0;
     const used = splitLeave({ ...leave, fromBalance: t?.fromBalance ?? auto }).fromBalance;
     const free = own.freeLeave ?? FREE_LEAVE;
     const earned = m >= LEAVE_EARN_FROM && d && d.present > 0 && splitLeave({ ...leave, fromBalance: 0 }).leaveDays === 0 ? free : 0;
-    const close = r2(Math.max(0, open - used) + earned);
-    if (m >= month) return { open, available: r2(open + free), auto, used, earned, close };
+    const close = r2(open - used + earned);
+    if (m >= month) return { open, available: r2(Math.max(0, open) + free), auto, used, earned, close };
     open = close;
   }
 }
@@ -236,8 +238,8 @@ export const payrollColumns = (monthDays: number, circleMonth: string): [string,
   ["Free leave", "1 day a month from the company for everyone, taken off the unpaid leave."],
   ["Leave / absent cut", "Unpaid leave − free leave − days used from the leave balance."],
   ["Weekly off cut", "Sunday / weekly off in the middle of continuous leave."],
-  ["Leave balance: opening", "Leaves pending from earlier months, without this month's free leave. Type it once; after that it comes from last month's closing balance."],
-  ["Leave balance: available", "Leaves the person can take this month without a cut: opening balance + this month's free leave."],
+  ["Leave balance: opening", "Leaves pending from earlier months, without this month's free leave. Type it once; after that it comes from last month's closing balance. Below zero = more leave taken than earned."],
+  ["Leave balance: available", "Leaves the person can take this month without a cut: opening balance (if above zero) + this month's free leave."],
   ["Leave balance: used", "Unpaid days covered by the opening balance after the free leave. Automatic from January 2027; for December 2026 you type it."],
   ["Leave balance: earned", "This month's free leave, kept because the person came on every working day."],
   ["Leave balance: closing", "Opening − used + earned. It becomes next month's opening balance."],

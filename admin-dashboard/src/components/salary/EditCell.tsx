@@ -12,6 +12,7 @@ export function EditCell({
   auto,
   edited,
   text,
+  negative,
   label,
   placeholder,
   onSave,
@@ -22,6 +23,8 @@ export function EditCell({
   auto?: number;
   edited?: boolean;
   text?: boolean;
+  /** Numbers below zero are allowed. */
+  negative?: boolean;
   label: string;
   placeholder?: string;
   onSave: (v: number | string | null) => Promise<unknown>;
@@ -38,8 +41,8 @@ export function EditCell({
   const save = async () => {
     const t = v.trim();
     if (t === shown) return;
-    const n = text ? t || null : t === '' ? null : Number(t.replace(/[₹,\s]/g, ''));
-    if (typeof n === 'number' && (!Number.isFinite(n) || n < 0)) return setState('bad');
+    const n = text ? t || null : t === '' ? null : Number(t.replace(/[₹,\s]/g, '').replace('−', '-'));
+    if (typeof n === 'number' && (!Number.isFinite(n) || (n < 0 && !negative))) return setState('bad');
     setState('saving');
     try {
       await onSave(n);
@@ -55,7 +58,7 @@ export function EditCell({
       value={v}
       aria-label={label}
       title={edited && auto !== undefined ? `Typed by you. Automatic: ${auto}. Clear the box to go back.` : label}
-      inputMode={text ? undefined : 'decimal'}
+      inputMode={text || negative ? undefined : 'decimal'}
       placeholder={placeholder}
       onChange={(e) => setV(e.target.value)}
       onFocus={(e) => e.target.select()}
